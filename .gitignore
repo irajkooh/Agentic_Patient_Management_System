@@ -1,0 +1,39 @@
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+.venv/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+Data/*.sqlite3
+Data/*.sqlite3-*
+*.log
+.DS_Store
+
+# Standard Codex project exclusions
+# Local environments and secrets
+venv/
+# Tool and editor state
+.idea/
+.vscode/
+# Test and analysis caches
+htmlcov/
+# Generated data, plots, outputs, and local stores
+Data/raw/
+Data/interim/
+Data/processed/
+Outputs/*
+!Outputs/.gitkeep
+Plots/*
+!Plots/.gitkeep
+vectorstore/
+checkpoints/
+# Model artifacts (track intentionally with Git LFS or external storage)
+Trained-models/*
+!Trained-models/README.md
+!Trained-models/.gitkeep
+# Notebook transient state
+.ipynb_checkpoints/

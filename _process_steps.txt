@@ -1,0 +1,107 @@
+1. availability.py
+2. rooming.py
+3. clinician_visit.py
+4. plan_followup.py
+5. checkout.py
+
+
+PATIENT VISIT PROCESS
+====================
+
+Demo note: This application is for synthetic records only. Use the clinic's local time throughout.
+
+PERSONAS
+--------
+Patient: Books or attends their own appointment and follows the care team's instructions.
+Receptionist: Registers patients, books or changes appointments, rooms patients, and completes checkout.
+Clinician: Reviews assigned visits, documents the encounter, and records follow-up or referral plans.
+Administrator: Manages staff accounts and audit activity; does not perform patient-care steps.
+
+1. BOOK THE APPOINTMENT
+-----------------------
+Patient:
+- Sign in to the patient portal, choose an area of care, clinician, date, and an available slot.
+- Submit the booking and review the appointment confirmation in the portal.
+
+Receptionist (when booking for a patient):
+- Find the patient's existing profile or register the patient if needed.
+- Select the care area and a matching clinician, then choose a date and open slot.
+- Confirm the visit type and save the appointment. Give the patient the date and time.
+
+System:
+- Checks the clinician's schedule and confirms the slot is still available when saving.
+- Stores the appointment as scheduled. A rescheduled appointment releases its old slot.
+
+NOTE: Available times are shown in the clinic computer's local time. A slot is not booked until
+the booking is saved successfully.
+
+2. RESCHEDULE, IF NEEDED
+-----------------------
+Patient:
+- Contact reception to request a different time.
+
+Receptionist:
+- Open the scheduled appointment, choose a new date, and select one of the currently available slots.
+- Save the change and confirm the new date and time with the patient.
+
+System:
+- Rechecks availability when the change is saved and releases the previous slot.
+
+NOTE: Only appointments that are still scheduled can be rescheduled. Choose a different open
+slot; the current appointment time is not offered as a new slot.
+
+3. ARRIVAL AND ROOMING (CHECK-IN)
+---------------------------------
+Patient:
+- Arrive for the appointment and confirm identity and appointment details with reception.
+
+Receptionist:
+- Open the appointment and select "Room patient" when available.
+- Confirm the patient and appointment, enter the visit reason, record available vitals, and save.
+
+System:
+- Allows rooming from 2 hours before through 2 hours after the scheduled appointment time,
+  inclusive of both boundaries.
+- Saving rooming marks the appointment checked in and makes it available to the assigned clinician.
+
+NOTE: If the Room patient action is unavailable, check the appointment time and status. Rooming
+cannot be started before the 2-hour window opens or after it closes.
+
+4. CLINICIAN VISIT
+------------------
+Clinician:
+- Open "Document visit" for an assigned, checked-in appointment with rooming recorded.
+- Review the patient history and current rooming details.
+- Mark the history reviewed, enter the assessment and encounter note, then save the visit.
+
+NOTE: Only the clinician assigned to the appointment can document that encounter. History must
+load and be reviewed before the visit can be saved.
+
+5. PLAN AND FOLLOW-UP
+---------------------
+Clinician:
+- After saving the visit, open "Plan & follow-up".
+- Add any next step as a follow-up or referral and include a due date when applicable.
+- Tell the patient what the next step is.
+
+6. CHECKOUT
+-----------
+Receptionist:
+- After rooming and clinician documentation are complete, open "Checkout" for the visit.
+- Enter any follow-up instructions for the patient and complete checkout.
+- Confirm the visit now appears as completed.
+
+NOTE: Follow-up plan items are optional. Checkout is available after rooming and clinician
+documentation are saved.
+
+7. AFTER CHECKOUT
+-----------------
+Patient:
+- Follow the instructions and arrange or attend any follow-up or referral as directed.
+
+Receptionist:
+- If a follow-up appointment needs a date, book it as a new appointment using the normal
+  availability process.
+
+System:
+- Treats checkout as the end of this visit. A future follow-up appointment is a separate visit.

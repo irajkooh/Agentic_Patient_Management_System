@@ -1,0 +1,297 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Local synthetic-data patient management workflow demo">
+  <title>Clinic Desk — Demo</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/app.js" defer></script>
+</head>
+<body>
+  <header class="topbar">
+    <a class="brand" href="/" aria-label="Clinic Desk home"><span class="brand-mark">C</span><span>Clinic Desk<small>LOCAL WORKFLOW DEMO</small></span></a>
+    <div id="local-clock" class="local-clock" aria-label="Device local date and time" aria-live="off">
+      <time id="local-clock-time"></time><span id="local-clock-date"></span>
+    </div>
+    <div id="signed-in" class="signed-in" hidden><span id="user-label"></span><button id="logout" class="button button-quiet">Sign out</button></div>
+  </header>
+
+  <main class="page">
+    <div class="demo-banner"><strong>Demo environment</strong><span>Fictional names and synthetic records only. Do not enter real patient information.</span></div>
+    <div id="notice" class="notice" role="status" aria-live="polite" hidden></div>
+
+    <section id="login-panel" class="login-layout">
+      <div class="intro">
+        <p class="eyebrow">PATIENT MANAGEMENT WORKFLOW</p>
+        <h1>A calmer start to every visit.</h1>
+        <p class="lead">A local demonstration of patient registration, scheduling, check-in, and visit notes with separate staff roles.</p>
+        <div class="sample-flow"><span>01 <b>Register</b></span><i></i><span>02 <b>Schedule</b></span><i></i><span>03 <b>Document</b></span></div>
+      </div>
+      <div class="panel login-card">
+        <form id="login-form">
+          <div class="panel-heading"><div><p class="eyebrow">STAFF SIGN IN</p><h2>Welcome back</h2></div><span class="lock-icon" aria-hidden="true">↗</span></div>
+          <label for="username">Username</label>
+          <input id="username" name="username" autocomplete="username" required>
+          <label for="password">Password</label>
+          <input id="password" name="password" type="password" autocomplete="current-password" required>
+          <button class="button button-primary button-wide" type="submit">Staff sign in <span aria-hidden="true">→</span></button>
+        </form>
+        <p class="helper">Choose a sample account to fill the staff sign-in form.</p>
+        <div class="demo-users">
+          <button type="button" data-user="riley"><span class="avatar avatar-blue">RS</span><span><b>Riley Sample</b><small>Receptionist</small></span><span class="arrow">↗</span></button>
+          <div id="demo-clinicians" aria-label="Clinician demo accounts"></div>
+          <p id="demo-clinician-status" class="helper" role="status" aria-live="polite">Loading clinician accounts…</p>
+          <button type="button" data-user="morgan"><span class="avatar avatar-violet">AD</span><span><b>Admin</b><small>Staff administration</small></span><span class="arrow">↗</span></button>
+        </div>
+        <section class="patient-auth">
+          <div class="panel-heading"><div><p class="eyebrow">PATIENT PORTAL</p><h2>Book your own visit</h2></div></div>
+          <form id="patient-login-form">
+            <label for="patient-login-email">Email</label><input id="patient-login-email" name="email" type="email" autocomplete="email" required>
+            <label for="patient-login-password">Password</label><input id="patient-login-password" name="password" type="password" autocomplete="current-password" required>
+            <button class="button button-primary button-wide" type="submit">Patient sign in <span aria-hidden="true">→</span></button>
+            <button id="show-patient-signup" class="button button-quiet button-wide" type="button">Create a patient account</button>
+            <button id="show-patient-verification" class="button button-quiet button-wide" type="button">Enter an email verification code</button>
+          </form>
+          <form id="patient-signup-form" hidden>
+            <p class="helper">Choose the area of care you want to book. This records your request, not a diagnosis.</p>
+            <label for="portal-first-name">First name</label><input id="portal-first-name" name="first_name" required>
+            <label for="portal-last-name">Last name</label><input id="portal-last-name" name="last_name" required>
+            <label for="portal-dob">Date of birth</label><input id="portal-dob" name="date_of_birth" type="date" required>
+            <label for="portal-phone">Phone (optional)</label><input id="portal-phone" name="phone" type="tel">
+            <label for="portal-email">Email</label><input id="portal-email" name="email" type="email" required>
+            <label for="portal-specialty">Area of care</label><select id="portal-specialty" name="care_specialty" required></select>
+            <label for="portal-password">Password (12+ characters)</label><input id="portal-password" name="password" type="password" minlength="12" autocomplete="new-password" required>
+            <button class="button button-primary button-wide" type="submit">Register patient account</button>
+            <button id="show-patient-login-from-signup" class="button button-quiet button-wide" type="button">Back to patient sign in</button>
+          </form>
+          <form id="patient-verification-form" hidden>
+            <p class="helper">If an existing clinic profile matches, enter the one-time code sent to its email address. New profiles can sign in directly; if no email arrives, contact clinic staff.</p>
+            <label for="portal-link-email">Email</label><input id="portal-link-email" name="email" type="email" required>
+            <label for="portal-link-code">Email verification code</label><input id="portal-link-code" name="code" autocomplete="one-time-code" required>
+            <label for="portal-link-specialty">Area of care</label><select id="portal-link-specialty" name="care_specialty" required></select>
+            <label for="portal-link-password">Create password (12+ characters)</label><input id="portal-link-password" name="password" type="password" minlength="12" autocomplete="new-password" required>
+            <button class="button button-primary button-wide" type="submit">Verify and connect account</button>
+            <button id="show-patient-login-from-verification" class="button button-quiet button-wide" type="button">Back to patient sign in</button>
+          </form>
+          <p id="patient-signup-help" class="helper" role="status" aria-live="polite" hidden></p>
+        </section>
+      </div>
+    </section>
+
+    <section id="workspace" hidden>
+      <div class="welcome-row"><div><p class="eyebrow">YOUR WORKSPACE</p><h1 id="welcome-title">Good day</h1></div><div id="role-chip" class="role-chip"></div></div>
+      <section id="receptionist-view" class="role-view" hidden>
+        <div class="section-title"><div><p class="eyebrow">FRONT DESK</p><h2>Today’s workflow</h2></div><span class="section-note">Patient access · scheduling · check-in</span></div>
+        <div class="content-grid">
+          <form id="patient-form" class="panel form-panel">
+            <div class="panel-heading"><div><p class="eyebrow">PATIENT DIRECTORY</p><h3>Register a patient</h3></div><span class="step-number">01</span></div>
+            <div class="form-grid">
+              <div><label for="first-name">First name</label><input id="first-name" name="first_name" required></div>
+              <div><label for="last-name">Last name</label><input id="last-name" name="last_name" required></div>
+              <div><label for="dob">Date of birth</label><input id="dob" name="date_of_birth" type="date" required></div>
+              <div><label for="phone">Phone <span class="muted">(optional)</span></label><input id="phone" name="phone" type="tel"></div>
+            </div>
+            <label for="patient-care-specialty">Requested area of care</label><select id="patient-care-specialty" name="care_specialty" required></select>
+            <label for="email">Email for appointment confirmations</label><input id="email" name="email" type="email" autocomplete="email" required>
+            <button class="button button-primary" type="submit">Add patient <span aria-hidden="true">+</span></button>
+          </form>
+          <form id="appointment-form" class="panel form-panel">
+            <div class="panel-heading"><div><p class="eyebrow">APPOINTMENTS</p><h3>Book a visit</h3></div><span class="step-number">02</span></div>
+            <label for="appointment-patient-search">Search patients</label><input id="appointment-patient-search" type="search" placeholder="Name, phone, email, or care area" autocomplete="off">
+            <label for="appointment-patient">Patient</label><select id="appointment-patient" name="patient_id" required><option value="" selected>Choose a patient</option></select>
+            <label for="appointment-care-specialty">Requested area of care</label><select id="appointment-care-specialty" name="care_specialty" required></select>
+            <label for="clinician">Recommended doctor in the patient's selected area of care</label><select id="clinician" name="clinician_username" required></select>
+            <label for="appointment-date">Preferred date</label><input id="appointment-date" type="date" required>
+            <label for="available-slots">Available appointment times</label><select id="available-slots" name="starts_at" required disabled><option value="">Choose a date to see available times</option></select>
+            <p id="availability-note" class="helper">Available spots update when you choose a clinician and date.</p>
+            <label for="appointment-reason">Visit type</label><select id="appointment-reason" name="reason" required>
+              <option value="" selected>Choose a visit type</option>
+              <option>New patient consultation</option><option>Follow-up visit</option><option>Routine checkup</option>
+              <option>Specialist consultation</option><option>Test results review</option><option>Urgent visit</option><option>Other</option>
+            </select>
+            <button class="button button-primary" type="submit">Book selected time <span aria-hidden="true">→</span></button>
+          </form>
+        </div>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">SCHEDULE</p><h3>Appointments</h3></div><span class="count" id="appointment-count"></span></div><div class="table-scroll"><table><thead><tr><th>Patient</th><th>Date &amp; time</th><th>Visit type</th><th>Clinician</th><th>Status</th><th>Actions</th></tr></thead><tbody id="reception-appointments"></tbody></table></div></section>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">PATIENT DIRECTORY</p><h3>Patients</h3></div><span class="count" id="patient-count"></span></div><div class="table-scroll"><table><thead><tr><th>Name</th><th>Date of birth</th><th>Areas of care</th><th>Phone</th><th>Email</th><th>Actions</th></tr></thead><tbody id="patient-rows"></tbody></table></div></section>
+      </section>
+
+      <dialog id="patient-edit-dialog" class="patient-edit-dialog" aria-labelledby="patient-edit-title">
+        <form id="patient-edit-form" class="patient-edit-form">
+          <div class="panel-heading"><div><p class="eyebrow">PATIENT DIRECTORY</p><h2 id="patient-edit-title">Edit patient</h2></div></div>
+          <input type="hidden" name="patient_id">
+          <div class="form-grid">
+            <div><label for="patient-edit-first-name">First name</label><input id="patient-edit-first-name" name="first_name" required></div>
+            <div><label for="patient-edit-last-name">Last name</label><input id="patient-edit-last-name" name="last_name" required></div>
+            <div><label for="patient-edit-dob">Date of birth</label><input id="patient-edit-dob" name="date_of_birth" type="date" required></div>
+            <div><label for="patient-edit-phone">Phone</label><input id="patient-edit-phone" name="phone" type="tel"></div>
+          </div>
+          <label for="patient-edit-email">Email</label><input id="patient-edit-email" name="email" type="email" required>
+          <fieldset class="patient-edit-area-fieldset"><legend>Areas of care</legend><div id="patient-edit-specialties" class="patient-edit-specialties"></div></fieldset>
+          <label for="patient-edit-default-specialty">Default area of care</label><select id="patient-edit-default-specialty" name="care_specialty" required></select>
+          <div class="dialog-actions"><button id="patient-edit-cancel" class="button button-quiet" type="button">Cancel</button><button class="button button-primary" type="submit">Save changes</button></div>
+        </form>
+      </dialog>
+
+      <dialog id="reschedule-dialog" class="workflow-dialog" aria-labelledby="reschedule-title">
+        <form id="reschedule-form" class="workflow-form">
+          <div class="panel-heading"><div><p class="eyebrow">APPOINTMENTS</p><h2 id="reschedule-title">Reschedule appointment</h2></div></div>
+          <input id="reschedule-appointment-id" type="hidden" name="appointment_id">
+          <p id="reschedule-appointment-label" class="helper"></p>
+          <label for="reschedule-date">New date</label>
+          <input id="reschedule-date" name="date" type="date" required>
+          <label for="reschedule-slots">Available appointment times</label>
+          <select id="reschedule-slots" name="starts_at" required disabled>
+            <option value="">Choose a date to see available times</option>
+          </select>
+          <p id="reschedule-availability-note" class="helper" aria-live="polite">Available times update when you choose a new date.</p>
+          <div class="dialog-actions">
+            <button class="button button-quiet" type="button" data-close-dialog="reschedule-dialog">Cancel</button>
+            <button class="button button-primary" type="submit" disabled>Save new time</button>
+          </div>
+        </form>
+      </dialog>
+
+      <dialog id="rooming-dialog" class="workflow-dialog" aria-labelledby="rooming-title">
+        <form id="rooming-form" class="workflow-form">
+          <div class="panel-heading"><div><p class="eyebrow">ROOMING</p><h2 id="rooming-title">Confirm patient and appointment</h2></div></div>
+          <input type="hidden" name="appointment_id"><input type="hidden" name="patient_id">
+          <p id="rooming-appointment-label" class="helper"></p>
+          <label class="workflow-check"><input id="rooming-patient-confirmed" type="checkbox" required> I confirmed the patient’s identity.</label>
+          <label class="workflow-check"><input id="rooming-appointment-confirmed" type="checkbox" required> I confirmed this appointment.</label>
+          <label for="rooming-visit-reason">Visit reason</label>
+          <textarea id="rooming-visit-reason" name="visit_reason" rows="2" maxlength="1000" required></textarea>
+          <fieldset class="workflow-vitals"><legend>Vitals (optional)</legend><div class="form-grid">
+            <div><label for="rooming-systolic">Blood pressure, systolic</label><input id="rooming-systolic" name="systolic_bp" type="number" min="0" step="any"></div>
+            <div><label for="rooming-diastolic">Blood pressure, diastolic</label><input id="rooming-diastolic" name="diastolic_bp" type="number" min="0" step="any"></div>
+            <div><label for="rooming-pulse">Pulse</label><input id="rooming-pulse" name="pulse" type="number" min="0" step="any"></div>
+            <div><label for="rooming-temperature">Temperature (°C)</label><input id="rooming-temperature" name="temperature_c" type="number" min="0" step="any"></div>
+            <div><label for="rooming-respiratory">Respiratory rate</label><input id="rooming-respiratory" name="respiratory_rate" type="number" min="0" step="any"></div>
+            <div><label for="rooming-oxygen">Oxygen saturation (%)</label><input id="rooming-oxygen" name="oxygen_saturation" type="number" min="0" step="any"></div>
+            <div><label for="rooming-weight">Weight (kg)</label><input id="rooming-weight" name="weight_kg" type="number" min="0" step="any"></div>
+          </div></fieldset>
+          <div class="dialog-actions"><button class="button button-quiet" type="button" data-close-dialog="rooming-dialog">Cancel</button><button class="button button-primary" type="submit">Save rooming</button></div>
+        </form>
+      </dialog>
+      <dialog id="visit-dialog" class="workflow-dialog" aria-labelledby="visit-title">
+        <form id="visit-form" class="workflow-form">
+          <div class="panel-heading"><div><p class="eyebrow">CLINICIAN VISIT</p><h2 id="visit-title">Review history and document visit</h2></div></div>
+          <input type="hidden" name="appointment_id">
+          <div class="history-review"><h3>Patient history</h3><p id="visit-history-patient" class="helper"></p>
+            <h4>Prior notes and encounters</h4><ul id="visit-history-notes"></ul>
+            <h4>Prior appointments</h4><ul id="visit-history-appointments"></ul>
+            <h4>Prior rooming vitals</h4><ul id="visit-history-rooming"></ul>
+            <h4>Current rooming</h4><p id="visit-current-rooming"></p>
+          </div>
+          <label class="workflow-check"><input id="visit-history-reviewed" type="checkbox" required> I reviewed the patient history shown above.</label>
+          <label for="visit-assessment">Assessment</label><textarea id="visit-assessment" name="assessment" rows="3" maxlength="10000" required></textarea>
+          <label for="visit-note-text">Encounter note</label><textarea id="visit-note-text" name="note_text" rows="5" maxlength="20000" required></textarea>
+          <button id="ai-structure-note-button" class="button button-quiet" type="button">Structure these fields with Ollama</button><p class="helper">AI suggestions stay in these editable fields until you review and save the visit.</p>
+          <pre id="ai-structure-note-output" class="ai-output" aria-live="polite"></pre>
+          <div class="dialog-actions"><button class="button button-quiet" type="button" data-close-dialog="visit-dialog">Cancel</button><button class="button button-primary" type="submit">Save clinician visit</button></div>
+        </form>
+      </dialog>
+      <dialog id="plan-dialog" class="workflow-dialog" aria-labelledby="plan-title">
+        <div class="workflow-form"><div class="panel-heading"><div><p class="eyebrow">PLAN AND FOLLOW-UP</p><h2 id="plan-title">Next steps</h2></div></div>
+          <input id="plan-appointment-id" type="hidden"><ul id="plan-items" class="plan-items"></ul>
+          <form id="plan-form">
+            <label for="plan-kind">Type</label><select id="plan-kind" name="kind" required><option value="follow_up">Follow-up</option><option value="referral">Referral</option></select>
+            <label for="plan-summary">Summary</label><textarea id="plan-summary" name="summary" rows="3" maxlength="2000" required></textarea>
+            <label for="plan-due-date">Target date (optional)</label><input id="plan-due-date" name="due_date" type="date">
+            <div class="dialog-actions"><button class="button button-quiet" type="button" data-close-dialog="plan-dialog">Close</button><button class="button button-primary" type="submit">Add next step</button></div>
+          </form>
+        </div>
+      </dialog>
+      <dialog id="checkout-dialog" class="workflow-dialog" aria-labelledby="checkout-title">
+        <form id="checkout-form" class="workflow-form">
+          <div class="panel-heading"><div><p class="eyebrow">CHECKOUT</p><h2 id="checkout-title">Complete visit</h2></div></div>
+          <input type="hidden" name="appointment_id"><p id="checkout-patient-label" class="helper"></p>
+          <h3>Plan and follow-up</h3><ul id="checkout-plan-items" class="plan-items"></ul>
+          <label for="checkout-instructions">Instructions for the patient</label><textarea id="checkout-instructions" name="instructions" rows="4" maxlength="10000" placeholder="If no written instructions are needed, leave blank."></textarea>
+          <div class="dialog-actions"><button class="button button-quiet" type="button" data-close-dialog="checkout-dialog">Cancel</button><button class="button button-primary" type="submit">Complete checkout</button></div>
+        </form>
+      </dialog>
+
+      <section id="clinician-view" class="role-view" hidden>
+        <div class="section-title"><div><p class="eyebrow">CLINICIAN DESK</p><h2>Assigned visits</h2></div><span class="section-note">Your appointments and visit documentation</span></div>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">SCHEDULE</p><h3>My appointments</h3></div><span class="count" id="clinician-appointment-count"></span></div><div class="table-scroll"><table><thead><tr><th>Patient</th><th>Date &amp; time</th><th>Visit type</th><th>Status</th><th>Workflow</th></tr></thead><tbody id="clinician-appointments"></tbody></table></div></section>
+        <div class="content-grid clinician-grid">
+          <section class="panel form-panel"><div class="panel-heading"><div><p class="eyebrow">VISIT RECORD</p><h3>Encounter workflow</h3></div><span class="step-number">03</span></div><p class="helper">Select “Document visit” beside a checked-in appointment to review history and record the encounter. Add follow-up items after saving the visit.</p></section>
+          <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">PATIENT DIRECTORY</p><h3>Assigned patients</h3></div><span class="count" id="clinician-patient-count"></span></div><div class="table-scroll"><table><thead><tr><th>Name</th><th>Date of birth</th><th>Phone</th><th></th></tr></thead><tbody id="clinician-patients"></tbody></table></div></section>
+        </div>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">PATIENT HISTORY</p><h3 id="history-title">Select an assigned patient</h3></div><span class="count">Clinician access</span></div><div class="table-scroll"><table><thead><tr><th>Date</th><th>Author</th><th>Visit note</th></tr></thead><tbody id="clinical-notes"><tr><td colspan="3">Choose “View history” beside a patient.</td></tr></tbody></table></div></section>
+      </section>
+
+      <section id="admin-view" class="role-view" hidden>
+        <div class="section-title"><div><p class="eyebrow">ADMINISTRATION</p><h2>Staff and activity</h2></div><span class="section-note">Manage access and review audit events</span></div>
+        <div class="content-grid">
+          <form id="staff-form" class="panel form-panel">
+            <div class="panel-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h3>Add a staff account</h3></div><span class="step-number">01</span></div>
+            <label for="staff-name">Display name</label><input id="staff-name" name="display_name" required>
+            <label for="staff-username">Username</label><input id="staff-username" name="username" required>
+            <label for="staff-role">Role</label><select id="staff-role" name="role"><option value="receptionist">Receptionist</option><option value="clinician">Clinician</option><option value="admin">Administrator</option></select>
+            <div id="staff-specialty-field" hidden><label for="staff-specialty">Specialty</label><select id="staff-specialty" name="specialty"><option value="">Choose a specialty</option></select></div>
+            <label for="staff-password">Temporary password <span class="muted">(12+ characters)</span></label><input id="staff-password" name="password" type="password" minlength="12" required>
+            <button class="button button-primary" type="submit">Create account <span aria-hidden="true">+</span></button>
+          </form>
+          <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">ACCESS CONTROL</p><h3>Staff accounts</h3></div><span class="count" id="staff-count"></span></div><div class="table-scroll"><table><thead><tr><th>Name</th><th>Username</th><th>Role</th><th>Specialty</th><th>Status</th></tr></thead><tbody id="staff-rows"></tbody></table></div></section>
+        </div>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">ACCOUNTABILITY</p><h3>Recent audit events</h3></div><span class="count" id="audit-count">Latest 200</span></div><div class="table-scroll"><table><thead><tr><th>When</th><th>Staff member</th><th>Event</th><th>Record</th></tr></thead><tbody id="audit-rows"></tbody></table></div></section>
+      </section>
+
+      <section id="patient-view" class="role-view" hidden>
+        <div class="section-title"><div><p class="eyebrow">PATIENT PORTAL</p><h2>Choose your doctor and appointment</h2></div><span class="section-note" id="patient-specialty-note"></span></div>
+        <form id="patient-appointment-form" class="panel form-panel patient-booking-form">
+          <label for="patient-booking-specialty">Area of care</label><select id="patient-booking-specialty" name="care_specialty" required></select>
+          <label for="patient-clinician">Recommended doctors</label><select id="patient-clinician" name="clinician_username" required></select>
+          <label for="patient-appointment-date">Preferred date</label><input id="patient-appointment-date" name="date" type="date" required>
+          <label for="patient-available-slots">Available appointment times</label><select id="patient-available-slots" name="starts_at" required disabled><option value="">Choose a date to see available times</option></select>
+          <p id="patient-availability-note" class="helper">Available times are checked against your selected doctor's schedule.</p>
+          <label for="patient-appointment-reason">Visit type</label><select id="patient-appointment-reason" name="reason" required>
+            <option value="" selected>Choose a visit type</option>
+            <option>New patient consultation</option><option>Follow-up visit</option><option>Routine checkup</option>
+            <option>Specialist consultation</option><option>Test results review</option><option>Urgent visit</option><option>Other</option>
+          </select>
+          <button class="button button-primary" type="submit">Book selected time <span aria-hidden="true">→</span></button>
+        </form>
+        <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">MY SCHEDULE</p><h3>Your appointments</h3></div><span class="count" id="patient-appointment-count"></span></div><div class="table-scroll"><table><thead><tr><th>Date &amp; time</th><th>Doctor</th><th>Specialty</th><th>Status</th><th>Follow-up instructions</th></tr></thead><tbody id="patient-appointments"></tbody></table></div></section>
+        <section id="patient-chat-panel" class="panel form-panel" aria-labelledby="patient-chat-title">
+          <div class="panel-heading"><div><p class="eyebrow">OLLAMA PATIENT ASSISTANT</p><h3 id="patient-chat-title">Appointment and portal help</h3></div><button id="patient-chat-status" class="button button-quiet" type="button" aria-live="polite">Checking Ollama…</button></div>
+          <p class="helper">Ask about booking and using this portal. Do not enter your name, health details, or other private information. This assistant cannot provide medical advice. Replies use only the current question and approved portal FAQs.</p>
+          <p class="eyebrow">COMMON QUESTIONS</p><div id="patient-chat-faqs" class="patient-chat-faqs"></div>
+          <div id="patient-chat-log" class="patient-chat-log" role="log" aria-live="polite" aria-relevant="additions"></div>
+          <form id="patient-chat-form" class="patient-chat-form"><label for="patient-chat-question">Ask a portal question</label><div><input id="patient-chat-question" name="question" maxlength="1000" autocomplete="off" placeholder="For appointment or account help" required><button class="button button-primary" type="submit">Ask Ollama</button></div></form>
+        </section>
+      </section>
+
+      <section id="ai-assistant" class="panel form-panel" hidden>
+        <div class="panel-heading"><div><p class="eyebrow">LOCAL AI ASSISTANT</p><h2>Drafting and workflow help</h2></div><button id="ai-status" class="button button-quiet" type="button" aria-live="polite">Checking Ollama…</button></div>
+        <p class="helper">Runs through Ollama on this computer. Outputs are drafts only. This demo uses synthetic data; never enter real patient information. Review every draft yourself.</p>
+        <div data-ai-role="receptionist" class="form-panel">
+          <form id="ai-message-form">
+            <h3>Patient message draft</h3>
+            <label for="ai-message-appointment">Appointment</label><select id="ai-message-appointment" name="appointment_id" required></select>
+            <label for="ai-message-kind">Message type</label><select id="ai-message-kind" name="kind"><option value="reminder">Appointment reminder</option><option value="preparation">General preparation</option><option value="follow_up">Follow-up</option></select>
+            <button class="button button-primary" type="submit">Draft message</button><pre id="ai-message-output" class="ai-output" aria-live="polite"></pre>
+          </form>
+        </div>
+        <section data-ai-role="admin,receptionist" class="form-panel"><h3>Operations summary</h3><p class="helper">Uses appointment counts by day, status, and clinician specialty. No names or visit notes are sent to the model.</p><button id="ai-operations-button" class="button button-primary" type="button">Summarize activity</button><pre id="ai-operations-output" class="ai-output" aria-live="polite"></pre></section>
+        <div data-ai-role="clinician" class="content-grid" hidden>
+          <section class="form-panel"><h3>Visit summary or referral draft</h3>
+            <label for="ai-clinician-appointment">My appointment</label><select id="ai-clinician-appointment" required></select>
+            <div class="dialog-actions"><button id="ai-summary-button" class="button button-primary" type="button">Draft visit summary</button><button id="ai-referral-button" class="button button-quiet" type="button">Draft referral letter</button></div>
+            <pre id="ai-clinician-output" class="ai-output" aria-live="polite"></pre>
+          </section>
+        </div>
+        <div class="form-panel">
+          <h3>Search app procedures</h3><p class="helper">Answers only from the documented workflow. It cannot answer medical-care questions.</p>
+          <form id="ai-search-form"><label for="ai-search-question">Question</label><input id="ai-search-question" name="question" maxlength="1000" placeholder="For example: what happens after check-in?" required><button class="button button-primary" type="submit">Search guide</button></form>
+          <pre id="ai-search-output" class="ai-output" aria-live="polite"></pre>
+        </div>
+      </section>
+    </section>
+    <footer>CLINIC DESK DEMO <span>·</span> Fictional data only <span>·</span> Local machine</footer>
+  </main>
+</body>
+</html>

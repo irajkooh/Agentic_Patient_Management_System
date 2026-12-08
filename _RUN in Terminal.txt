@@ -1,0 +1,6 @@
+cd ~/Codex/AI_Projects/Patient_Management_System
+python3 -m Backend.server
+
+For iPhone access on the same trusted Wi-Fi, use this instead:
+cd ~/Codex/AI_Projects/Patient_Management_System
+HOST=0.0.0.0 python3 -m Backend.server

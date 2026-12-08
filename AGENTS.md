@@ -1,0 +1,22 @@
+# Patient management demo instructions
+
+- This is a local demonstration with synthetic data only. Never enter, commit, or test with real patient data.
+- Keep the frontend, HTTP/API layer, and service/data layer separate. The browser must use the documented JSON API; do not import backend implementation into frontend code.
+- Enforce role authorization in the service layer, not only by hiding UI controls.
+- Bind the demo server to loopback by default. Allow local-network binding only through an explicit HOST=0.0.0.0 opt-in for trusted Wi-Fi testing; do not add public-internet access, router port forwarding, deployment, or external database setup to this demo. Keep the UI warning that local-network HTTP is unencrypted and use synthetic data only.
+- Do not log request bodies, passwords, session tokens, or patient details.
+- Use parameterized SQL. Keep password hashes and hashed session tokens; never store plaintext passwords or session tokens.
+- Use synthetic records and temporary databases in tests. Never point tests at the demo database.
+- Patient identity is case-folded, whitespace-normalized first name + last name + date of birth; specialty never creates a second patient identity. Block matching email/phone records too, and never offer an “add anyway” duplicate override in the UI, API, or service.
+- Reuse and update the existing patient profile when identity/contact details change. Keep duplicate validation in the service and the SQLite unique identity index so every registration path enforces it.
+- Store multiple areas of care as patient-specialty associations; the booking picker may show patient-area pairs but must submit the same patient ID. Require receptionist authorization for patient profile edits and preserve appointment/history references.
+- Keep the SQLite demo database and environment files ignored by Git.
+- Add tests before changing service or API behavior. Run the documented unittest command.
+- Keep optional components absent until needed. Do not add LLM, agent, model, infrastructure, or cloud integrations to this app without an explicit requirement.
+- Availability must be computed by the backend and revalidated in the same write transaction that creates or reschedules an appointment.
+- Keep clinic hours and appointment length configurable; use the clinic's configured local time consistently.
+- Send confirmation messages only through the mailer interface. Keep SMTP settings in process environment or a secret manager; never store credentials in the database or source.
+- Confirmation emails must remain minimal and must not contain visit reasons, clinical notes, or other clinical details.
+- Tests must use a fake mailer and must never send real email.
+- The command-line demo should open the local browser by default; retain an environment switch for headless runs.
+- Before binding the configured port, stop only an existing process identified as this demo server; leave unrelated listeners running and report the conflict.

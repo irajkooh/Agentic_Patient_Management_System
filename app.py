@@ -187,7 +187,12 @@ async def _proxy_to_clinic(request: Request) -> Response:
         forwarded_headers["host"] = request.headers["host"]
 
     try:
-        async with httpx.AsyncClient(timeout=360 if path == "/api/patient/ai/chat" else 60) as client:
+        slow_ai_request = (
+            path == "/api/patient/ai/chat"
+            or path == "/api/reports/generate"
+            or path.startswith("/api/ai/")
+        )
+        async with httpx.AsyncClient(timeout=360 if slow_ai_request else 60) as client:
             upstream = await client.request(
                 request.method,
                 target,

@@ -1076,9 +1076,9 @@ function updateStaffSpecialtyField() {
 $("#staff-role").addEventListener("change", updateStaffSpecialtyField);
 
 const reportUi = {
-  receptionist_activity: { select: "#activity-saved-reports", editor: "#activity-report-json", preview: "#activity-report-preview", status: "#activity-report-status", save: "#save-activity-report", delete: "#delete-activity-report" },
-  triage: { select: "#triage-saved-reports", editor: "#triage-report-json", preview: "#triage-report-preview", status: "#triage-report-status", save: "#save-triage-report", delete: "#delete-triage-report" },
-  clinician_visit: { select: "#clinician-saved-reports", editor: "#clinician-report-json", preview: "#clinician-report-preview", status: "#clinician-report-status", save: "#save-clinician-report", delete: "#delete-clinician-report" },
+  receptionist_activity: { select: "#activity-saved-reports", editor: "#activity-report-json", preview: "#activity-report-preview", status: "#activity-report-status", save: "#save-activity-report", load: "#load-activity-report", delete: "#delete-activity-report" },
+  triage: { select: "#triage-saved-reports", editor: "#triage-report-json", preview: "#triage-report-preview", status: "#triage-report-status", save: "#save-triage-report", load: "#load-triage-report", delete: "#delete-triage-report" },
+  clinician_visit: { select: "#clinician-saved-reports", editor: "#clinician-report-json", preview: "#clinician-report-preview", status: "#clinician-report-status", save: "#save-clinician-report", load: "#load-clinician-report", delete: "#delete-clinician-report" },
 };
 const agentReportDrafts = {};
 const reportMetadata = {};
@@ -1298,6 +1298,7 @@ async function refreshSavedAgentReports(type) {
     select.append(new Option(`${reportScopeText(report)} · ${report.created_by || "Unknown creator"} · ${reportDateTime(report.updated_at)}`, String(report.id)));
   }
   if (rows.some((row) => String(row.id) === previous)) select.value = previous;
+  $(config.load).disabled = !select.value;
   $(config.delete).disabled = !select.value;
 }
 function refreshReportAppointmentOptions(type, reportAppointments = appointments) {
@@ -1361,7 +1362,12 @@ async function saveAgentReport(type) {
 function loadSavedAgentReport(type) {
   const config = reportUi[type];
   const selected = savedAgentReports[type].find((row) => String(row.id) === $(config.select).value);
-  if (!selected) return;
+  if (!selected) {
+    $(config.status).textContent = savedAgentReports[type].length
+      ? "Choose a saved report to load."
+      : "No saved reports yet. Generate a report and save it before loading.";
+    return;
+  }
   $(config.editor).value = JSON.stringify(selected.report, null, 2);
   reportMetadata[type] = { created_by: selected.created_by, created_at: selected.created_at, updated_at: selected.updated_at };
   renderAgentReport(type, selected.report, reportMetadata[type]);
@@ -1400,6 +1406,10 @@ for (const selector of ["#activity-period-start", "#activity-period-end"]) {
 $("#triage-report-appointment").addEventListener("change", () => { delete activeReportScopes.triage; updateAgentReportSaveButton("triage"); });
 $("#clinician-report-appointment").addEventListener("change", () => { delete activeReportScopes.clinician_visit; updateAgentReportSaveButton("clinician_visit"); });
 for (const [type, config] of Object.entries(reportUi)) {
+  $(config.select).addEventListener("change", () => {
+    $(config.load).disabled = !$(config.select).value;
+    $(config.delete).disabled = !$(config.select).value;
+  });
   $(config.preview).addEventListener("input", (event) => {
     const field = event.target.closest("[data-report-path]");
     if (field) reportFieldChanged(type, field);

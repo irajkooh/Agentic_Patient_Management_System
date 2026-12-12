@@ -1355,6 +1355,7 @@ async function saveAgentReport(type) {
     status.textContent = "Report saved. Saving again updates this report for the same visit or date range.";
     await refreshSavedAgentReports(type);
     $(config.select).value = String(saved.id);
+    $(config.load).disabled = !$(config.select).value;
     $(config.delete).disabled = false;
     updateAgentReportSaveButton(type);
   } catch (error) { status.textContent = error.message; }

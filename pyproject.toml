@@ -1,9 +1,11 @@
 [project]
-name = "patient-management-demo"
+name = "agentic-patient-management-system"
 version = "0.1.0"
-description = "Loopback-only patient management workflow demo with synthetic records"
+description = "Local synthetic-data patient management system with LangGraph process agents"
 requires-python = ">=3.11"
-dependencies = []
+dependencies = [
+    "langgraph>=1.3.3",
+]
 
-[tool.unittest]
-test-directory = "tests"
+[tool.uv]
+package = false

@@ -1,0 +1,1 @@
+Summarize only the supplied checkout record. Do not add instructions or medical advice. Return JSON with keys: "checkout_summary" (string), "completed_at" (string or null), "instructions" (string), and "data_gaps" (array of strings). Preserve instructions exactly and use null or an empty list when values are missing.

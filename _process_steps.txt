@@ -1,19 +1,34 @@
-1. availability.py
-2. rooming.py
-3. clinician_visit.py
-4. plan_followup.py
-5. checkout.py
-
-
 PATIENT VISIT PROCESS
 ====================
 
-Demo note: This application is for synthetic records only. Use the clinic's local time throughout.
+SYSTEM AND SIGN-IN NOTES
+-----------------------
+- This app uses synthetic records. Use the clinic's local time throughout.
+- On the Welcome back page, staff choose their role and account from the matching dropdown. Patients use the separate patient portal.
+- The starting database contains no patients or visits. Receptionists can register the patients you add.
+- Sign-in choices include at least two receptionists, two Medical Assistants, and two clinicians for each specialty.
+- Staff sign in with the temporary password provided for their account. For unchanged sample accounts, the masked password field may be prefilled. If it is blank, enter the temporary password you were given.
+- After signing in, staff can change their own password from the top bar. An administrator can issue a new temporary password for another staff member; the staff member can then change it.
+- Patients can choose Forgot my password to receive a one-time reset code by email. This requires clinic email delivery to be configured.
+- Receptionists share the same appointment workspace. Appointment Activity records who performed an action and its local date and time, so staff can see who booked, changed, or completed a visit.
+
+WORKFLOW MODULES AND LANGGRAPH AGENTS
+-------------------------------------
+1. Availability and appointment booking — Backend/availability.py; Agents/availability_agent.py
+2. Triage — Backend/triage.py; Agents/triage_agent.py
+3. Clinician visit — Backend/clinician_visit.py; Agents/clinician_visit_agent.py
+4. Plan and follow-up — Backend/plan_followup.py; Agents/plan_followup_agent.py
+5. Checkout — Backend/checkout.py; Agents/checkout_agent.py
+
+Agents use LangGraph and the local Ollama service. Shared agent helpers are in Helpers/langgraph_agents.py. Agent prompts are stored in prompts/. The LangGraph workflow is defined in Agents/workflow_graph.py. The page header has a public Show workflow toggle that displays or hides its Mermaid diagram before or after sign-in.
+
+Triage is restricted to the Medical Assistant role.
 
 PERSONAS
 --------
-Patient: Books or attends their own appointment and follows the care team's instructions.
-Receptionist: Registers patients, books or changes appointments, rooms patients, and completes checkout.
+Patient: Books or attends their own appointment, manages their portal account, and follows the care team's instructions.
+Receptionist: Registers patients, books or reschedules appointments, reviews appointment activity, and completes checkout.
+Medical Assistant: Confirms the patient and appointment, records the visit reason and available vitals, including weight and height in metric or U.S. customary units, and completes Triage.
 Clinician: Reviews assigned visits, documents the encounter, and records follow-up or referral plans.
 Administrator: Manages staff accounts and audit activity; does not perform patient-care steps.
 
@@ -24,16 +39,16 @@ Patient:
 - Submit the booking and review the appointment confirmation in the portal.
 
 Receptionist (when booking for a patient):
-- Find the patient's existing profile or register the patient if needed.
-- Select the care area and a matching clinician, then choose a date and open slot.
-- Confirm the visit type and save the appointment. Give the patient the date and time.
+- Find the patient's profile or register the patient if needed.
+- Select the care area and matching clinician, then choose a date and available slot.
+- Confirm the visit type, save the appointment, and give the patient the date and time.
 
 System:
 - Checks the clinician's schedule and confirms the slot is still available when saving.
-- Stores the appointment as scheduled. A rescheduled appointment releases its old slot.
+- Grays out Saturdays, Sundays, observed U.S. federal holidays, and any dates in CLINIC_HOLIDAYS. The server rejects bookings and reschedules on these dates too.
+- Stores the appointment as scheduled.
 
-NOTE: Available times are shown in the clinic computer's local time. A slot is not booked until
-the booking is saved successfully.
+NOTE: Available times use the clinic's local time. A slot is not booked until the booking saves successfully.
 
 2. RESCHEDULE, IF NEEDED
 -----------------------
@@ -41,58 +56,62 @@ Patient:
 - Contact reception to request a different time.
 
 Receptionist:
-- Open the scheduled appointment, choose a new date, and select one of the currently available slots.
+- Open the scheduled appointment, choose a new date, and select an available slot.
 - Save the change and confirm the new date and time with the patient.
 
 System:
-- Rechecks availability when the change is saved and releases the previous slot.
+- Rechecks availability when saving and releases the previous slot for other patients.
+- Records the staff member, action, and local date and time in appointment Activity.
 
-NOTE: Only appointments that are still scheduled can be rescheduled. Choose a different open
-slot; the current appointment time is not offered as a new slot.
+NOTE: Only scheduled appointments can be rescheduled. The appointment's current slot is not offered as a new slot.
 
-3. ARRIVAL AND ROOMING (CHECK-IN)
----------------------------------
+3. ARRIVAL AND TRIAGE (CHECK-IN)
+--------------------------------
 Patient:
-- Arrive for the appointment and confirm identity and appointment details with reception.
+- Arrive for the appointment and confirm identity and appointment details with the Medical Assistant.
 
-Receptionist:
-- Open the appointment and select "Room patient" when available.
-- Confirm the patient and appointment, enter the visit reason, record available vitals, and save.
+Medical Assistant:
+- Open the Triage queue and select Triage for the patient's appointment.
+- Confirm the patient and appointment, enter the visit reason, record available vitals, including weight and height in metric or U.S. customary units, and save.
 
 System:
-- Allows rooming from 2 hours before through 2 hours after the scheduled appointment time,
-  inclusive of both boundaries.
-- Saving rooming marks the appointment checked in and makes it available to the assigned clinician.
+- Saving Triage marks the appointment checked in and makes it available to the assigned clinician.
+- Only a Medical Assistant can access the Triage queue and submit Triage.
 
-NOTE: If the Room patient action is unavailable, check the appointment time and status. Rooming
-cannot be started before the 2-hour window opens or after it closes.
+NOTE: Triage is available for active appointments that have not been documented or checked out. There is no before-or-after appointment time restriction.
 
 4. CLINICIAN VISIT
 ------------------
 Clinician:
-- Open "Document visit" for an assigned, checked-in appointment with rooming recorded.
-- Review the patient history and current rooming details.
-- Mark the history reviewed, enter the assessment and encounter note, then save the visit.
+- Open Document visit for an assigned, checked-in appointment with Triage recorded.
+- Review the patient history and current Triage details.
+- Mark the history reviewed and enter a diagnosis name. The ICD-10 code and notes are optional.
+- The medication section starts with one form. If a medication is prescribed, complete every field
+  before saving; Add medication becomes available once all current forms are complete and adds a new
+  form. Leave the initial form blank if no medication is prescribed; empty forms are not saved.
+- Save becomes available when the diagnosis name and all fields for any medication are completed.
+- Save the clinician visit before using the Pharmacy section below the save button.
 
-NOTE: Only the clinician assigned to the appointment can document that encounter. History must
-load and be reviewed before the visit can be saved.
+NOTE: Only the clinician assigned to the appointment can document that encounter. History must load and be reviewed before the visit can be saved.
 
 5. PLAN AND FOLLOW-UP
 ---------------------
 Clinician:
-- After saving the visit, open "Plan & follow-up".
-- Add any next step as a follow-up or referral and include a due date when applicable.
+- After saving the visit, open Plan & follow-up.
+- After saving the clinician visit, complete the pharmacy name and U.S. address in the Pharmacy
+  section below the save button, then select Send. The app saves named medication entries and skips
+  blank entries; it does not transmit prescriptions.
+- Add any next step as a follow-up or referral, including a due date when applicable.
 - Tell the patient what the next step is.
 
 6. CHECKOUT
 -----------
 Receptionist:
-- After rooming and clinician documentation are complete, open "Checkout" for the visit.
-- Enter any follow-up instructions for the patient and complete checkout.
-- Confirm the visit now appears as completed.
+- After Triage and clinician documentation are complete, open Checkout for the visit.
+- Enter follow-up instructions for the patient and complete checkout.
+- Confirm the visit appears as completed.
 
-NOTE: Follow-up plan items are optional. Checkout is available after rooming and clinician
-documentation are saved.
+NOTE: Follow-up plan items are optional. Checkout is available after Triage and clinician documentation are saved.
 
 7. AFTER CHECKOUT
 -----------------
@@ -100,8 +119,22 @@ Patient:
 - Follow the instructions and arrange or attend any follow-up or referral as directed.
 
 Receptionist:
-- If a follow-up appointment needs a date, book it as a new appointment using the normal
-  availability process.
+- If a follow-up appointment needs a date, book it as a new appointment using the normal availability process.
 
 System:
 - Treats checkout as the end of this visit. A future follow-up appointment is a separate visit.
+
+LANGGRAPH REPORTS
+-----------------
+- Receptionists can request an activity report for a selected local date range. It summarizes only that receptionist's recorded actions.
+- Medical Assistants can request a Triage report for a visit with a saved Triage record.
+- Assigned clinicians can request a diagnosis and medication report for a saved clinician visit.
+- Reports are shown as readable, formatted sections with editable fields; the UI does not display JSON. Each report shows its creator and local date/time.
+- Click Save report to persist a draft. Saving again for the same author and scope updates that report. Saved reports are stored in SQLite and can be loaded or deleted by their creator.
+- Each account can only list, load, edit, or delete its own reports across Receptionist, Triage, and Clinician report types. Report generation never edits appointments, Triage records, diagnosis, medication, or treatment records.
+- Report generation requires Ollama and the configured local model. If Ollama is unavailable, the app displays an error and does not substitute a fallback report.
+- Reports use local-date boundaries for receptionist date ranges and visit-specific scope for Triage and clinician reports.
+
+PROJECT AND DEPLOYMENT NAME
+---------------------------
+The intended GitHub repository and Hugging Face Space name is Agentic_Patient_Management_System. Changes in this project remain local until deployment is explicitly authorized.

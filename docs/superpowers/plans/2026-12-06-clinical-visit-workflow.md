@@ -130,3 +130,7 @@
 
 - [ ] Describe rooming, clinician visit, follow-up planning, checkout, role access, and synthetic-data limitation.
 - [ ] Update the feature summary and backend module overview.
+
+## Current implementation note
+
+The active project now uses one LangGraph agent per workflow process (`availability`, `triage`, `clinician_visit`, `plan_followup`, and `checkout`), with shared helpers in `Helpers/` and report prompts in `prompts/`. The staff UI can show the LangGraph Mermaid workflow. Receptionist activity reports use a selected local date range; Triage and clinician reports are scoped to one visit. Reports are editable drafts saved to SQLite only after staff select Save report. This note describes the current implementation; the historical plan/spec above records earlier design context. Deployment remains a separate action requiring explicit authorization.

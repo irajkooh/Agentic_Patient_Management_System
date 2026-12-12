@@ -20,3 +20,7 @@ Add `Backend/ollama_ai.py` for the local REST client and task handlers. Configur
 
 ## Acceptance
 The staff tasks and patient FAQ chat are reachable from appropriate authenticated screens, require local Ollama, enforce staff roles and clinician appointment ownership, avoid persisting AI output, and return a clear offline/model-not-ready message. Patient chat is limited to portal help and the approved FAQ content.
+
+## Current implementation note
+
+The active project now uses one LangGraph agent per workflow process (`availability`, `triage`, `clinician_visit`, `plan_followup`, and `checkout`), with shared helpers in `Helpers/` and report prompts in `prompts/`. The staff UI can show the LangGraph Mermaid workflow. Receptionist activity reports use a selected local date range; Triage and clinician reports are scoped to one visit. Reports are editable drafts saved to SQLite only after staff select Save report. This note describes the current implementation; the historical plan/spec above records earlier design context. Deployment remains a separate action requiring explicit authorization.

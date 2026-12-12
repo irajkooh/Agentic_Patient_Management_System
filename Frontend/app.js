@@ -7,7 +7,13 @@ let clinicians = [];
 let specialties = [];
 let patientProfile = null;
 let visitHistoryRequest = 0;
+let clinicianVisitSaved = false;
 let patientChatBusy = false;
+const savedAgentReports = { receptionist_activity: [], triage: [], clinician_visit: [] };
+const activeReportScopes = {};
+let workflowDiagramLoaded = false;
+const bookingDatePickerStates = new Map();
+const bookingCalendarCache = new Map();
 const patientFaqQuestions = [
   "How do I book an appointment?",
   "Which specialties can I book?",
@@ -36,7 +42,7 @@ async function askPatientChat(question) {
   const faqButtons = [...document.querySelectorAll(".patient-faq-button")];
   faqButtons.forEach((item) => { item.disabled = true; });
   appendPatientChatMessage("user", cleanQuestion);
-  const pending = appendPatientChatMessage("assistant", "Checking the portal FAQ with Ollama…", "is-pending");
+  const pending = appendPatientChatMessage("assistant", "Waiting for Ollama to answer…", "is-pending");
   const button = $("#patient-chat-form button[type=submit]");
   button.disabled = true;
   try {
@@ -56,7 +62,7 @@ async function askPatientChat(question) {
 function refreshPatientChatStatus() {
   const status = $("#patient-chat-status");
   api("/api/patient/ai/status").then((result) => {
-    status.textContent = !result.available ? "Ollama is offline" : !result.model_ready
+    status.textContent = !result.available ? "Ollama unavailable · answers paused" : !result.model_ready
       ? "Model not downloaded: " + result.model : "Ready · " + result.model;
   }).catch((error) => { status.textContent = error.message; });
 }
@@ -328,13 +334,141 @@ async function loadSpecialties() {
 function localDateString(date) {
   return [date.getFullYear(), String(date.getMonth() + 1).padStart(2, "0"), String(date.getDate()).padStart(2, "0")].join("-");
 }
-function setInitialAppointmentDate(dateInput = $("#appointment-date")) {
-  const today = new Date();
-  dateInput.min = localDateString(today);
-  const next = new Date(today);
-  next.setDate(next.getDate() + 1);
-  while (next.getDay() === 0 || next.getDay() === 6) next.setDate(next.getDate() + 1);
-  dateInput.value = localDateString(next);
+async function getBookingCalendar(year) {
+  if (!bookingCalendarCache.has(year)) {
+    bookingCalendarCache.set(year, api("/api/closed-dates?year=" + year));
+  }
+  return bookingCalendarCache.get(year);
+}
+function closeBookingDatePicker(state) {
+  state.panel.hidden = true;
+  state.trigger.setAttribute("aria-expanded", "false");
+}
+async function renderBookingCalendar(state) {
+  const year = state.month.getFullYear();
+  const month = state.month.getMonth();
+  state.monthLabel.textContent = state.month.toLocaleDateString(undefined, { month: "long", year: "numeric" });
+  state.grid.replaceChildren();
+  try {
+    const calendar = await getBookingCalendar(year);
+    const blocked = new Set(calendar.closed_dates || []);
+    const holidays = calendar.holidays || {};
+    const firstWeekday = (new Date(year, month, 1).getDay() + 6) % 7;
+    for (let index = 0; index < firstWeekday; index += 1) {
+      const empty = document.createElement("span");
+      empty.className = "date-picker-empty";
+      empty.setAttribute("aria-hidden", "true");
+      state.grid.append(empty);
+    }
+    const today = localDateString(new Date());
+    const numberOfDays = new Date(year, month + 1, 0).getDate();
+    for (let dayNumber = 1; dayNumber <= numberOfDays; dayNumber += 1) {
+      const day = new Date(year, month, dayNumber, 12);
+      const value = localDateString(day);
+      const weekend = day.getDay() === 0 || day.getDay() === 6;
+      const holidayName = holidays[value] || "";
+      const unavailable = blocked.has(value) || weekend;
+      const button = document.createElement("button");
+      button.type = "button";
+      button.className = "date-picker-day";
+      button.textContent = String(dayNumber);
+      button.dataset.date = value;
+      button.setAttribute("role", "gridcell");
+      button.disabled = unavailable || value < today;
+      if (unavailable || value < today) {
+        button.classList.add("is-unavailable");
+        button.title = holidayName || (weekend ? "Weekend — unavailable" : "Past date — unavailable");
+      }
+      if (value === state.input.value) {
+        button.classList.add("is-selected");
+        button.setAttribute("aria-pressed", "true");
+      }
+      state.grid.append(button);
+    }
+    const currentMonth = new Date(new Date().getFullYear(), new Date().getMonth(), 1);
+    state.previous.disabled = state.month <= currentMonth;
+  } catch (error) {
+    state.grid.textContent = "Calendar dates could not be loaded.";
+    showNotice(error.message, true);
+  }
+}
+function updateBookingDateLabel(state) {
+  const value = state.input.value;
+  if (!value) {
+    state.label.textContent = "Choose an open date";
+    return;
+  }
+  const [year, month, day] = value.split("-").map(Number);
+  state.label.textContent = new Date(year, month - 1, day, 12).toLocaleDateString(undefined, {
+    weekday: "long", month: "long", day: "numeric", year: "numeric",
+  });
+}
+function initializeBookingDatePickers() {
+  for (const picker of document.querySelectorAll("[data-date-picker]")) {
+    const state = {
+      picker,
+      input: picker.querySelector('input[type="hidden"]'),
+      trigger: picker.querySelector(".date-picker-trigger"),
+      label: picker.querySelector("[data-date-label]"),
+      panel: picker.querySelector(".date-picker-panel"),
+      monthLabel: picker.querySelector("[data-date-month]"),
+      grid: picker.querySelector(".date-picker-grid"),
+      previous: picker.querySelector("[data-date-prev]"),
+      next: picker.querySelector("[data-date-next]"),
+      month: new Date(new Date().getFullYear(), new Date().getMonth(), 1),
+    };
+    bookingDatePickerStates.set(state.input.id, state);
+    state.trigger.addEventListener("click", async () => {
+      state.panel.hidden = !state.panel.hidden;
+      state.trigger.setAttribute("aria-expanded", String(!state.panel.hidden));
+      if (!state.panel.hidden) await renderBookingCalendar(state);
+    });
+    state.previous.addEventListener("click", async () => {
+      state.month = new Date(state.month.getFullYear(), state.month.getMonth() - 1, 1);
+      await renderBookingCalendar(state);
+    });
+    state.next.addEventListener("click", async () => {
+      state.month = new Date(state.month.getFullYear(), state.month.getMonth() + 1, 1);
+      await renderBookingCalendar(state);
+    });
+    state.grid.addEventListener("click", (event) => {
+      const day = event.target.closest("button[data-date]");
+      if (!day || day.disabled) return;
+      state.input.value = day.dataset.date;
+      updateBookingDateLabel(state);
+      closeBookingDatePicker(state);
+      state.input.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  document.addEventListener("click", (event) => {
+    for (const state of bookingDatePickerStates.values()) {
+      if (!state.picker.contains(event.target)) closeBookingDatePicker(state);
+    }
+  });
+}
+async function setInitialAppointmentDate(dateInput = $("#appointment-date"), preferredDate = "", dispatchChange = true) {
+  const state = bookingDatePickerStates.get(dateInput.id);
+  if (!state) return;
+  const today = localDateString(new Date());
+  let selected = "";
+  const start = preferredDate >= today ? new Date(preferredDate + "T12:00:00") : new Date(today + "T12:00:00");
+  for (let offset = 0; offset <= 730; offset += 1) {
+    const candidate = new Date(start);
+    candidate.setDate(candidate.getDate() + offset);
+    const value = localDateString(candidate);
+    if (candidate.getDay() === 0 || candidate.getDay() === 6) continue;
+    const calendar = await getBookingCalendar(candidate.getFullYear());
+    if (!(calendar.closed_dates || []).includes(value)) {
+      selected = value;
+      break;
+    }
+  }
+  dateInput.value = selected;
+  const date = selected ? new Date(selected + "T12:00:00") : new Date();
+  state.month = new Date(date.getFullYear(), date.getMonth(), 1);
+  updateBookingDateLabel(state);
+  if (!state.panel.hidden) await renderBookingCalendar(state);
+  if (dispatchChange && selected) dateInput.dispatchEvent(new Event("change", { bubbles: true }));
 }
 async function refreshAvailability() {
   return updateSlots($("#clinician").value, $("#appointment-date").value,
@@ -507,6 +641,16 @@ function renderHistoryList(selector, rows, format, emptyText) {
   }
 }
 function formatVitals(rooming) {
+  const weight = rooming.weight_kg == null ? "" :
+    "Weight " + rooming.weight_kg + " kg (" + (rooming.weight_kg * 2.20462262185).toFixed(1) + " lb)";
+  let height = "";
+  if (rooming.height_cm != null) {
+    const totalInches = rooming.height_cm / 2.54;
+    let feet = Math.floor(totalInches / 12);
+    let inches = Math.round((totalInches - feet * 12) * 10) / 10;
+    if (inches >= 12) { feet += 1; inches = 0; }
+    height = "Height " + rooming.height_cm + " cm (" + feet + " ft " + inches + " in)";
+  }
   return [
     rooming.systolic_bp != null || rooming.diastolic_bp != null
       ? "BP " + (rooming.systolic_bp ?? "—") + "/" + (rooming.diastolic_bp ?? "—") : "",
@@ -514,10 +658,50 @@ function formatVitals(rooming) {
     rooming.temperature_c != null ? "Temp " + rooming.temperature_c + " °C" : "",
     rooming.respiratory_rate != null ? "Respiratory rate " + rooming.respiratory_rate : "",
     rooming.oxygen_saturation != null ? "O₂ " + rooming.oxygen_saturation + "%" : "",
-    rooming.weight_kg != null ? "Weight " + rooming.weight_kg + " kg" : "",
+    weight, height,
   ].filter(Boolean).join(" · ") || "No vitals recorded";
 }
-function openRoomingDialog(appointment) {
+function showLinkedValue(input, value, places = 1) {
+  input.value = value === "" ? "" : String(Number(Number(value).toFixed(places)));
+}
+function syncWeightFromKg() {
+  const kg = $("#triage-weight-kg").value;
+  showLinkedValue($("#triage-weight-lb"), kg === "" ? "" : Number(kg) * 2.20462262185, 1);
+}
+function syncWeightFromLb() {
+  const lb = $("#triage-weight-lb").value;
+  showLinkedValue($("#triage-weight-kg"), lb === "" ? "" : Number(lb) / 2.20462262185, 2);
+}
+function syncHeightFromCm() {
+  const cm = $("#triage-height-cm").value;
+  if (cm === "") {
+    $("#triage-height-ft").value = "";
+    $("#triage-height-in").value = "";
+    return;
+  }
+  const totalInches = Number(cm) / 2.54;
+  let feet = Math.floor(totalInches / 12);
+  let inches = Math.round((totalInches - feet * 12) * 10) / 10;
+  if (inches >= 12) { feet += 1; inches = 0; }
+  $("#triage-height-ft").value = String(feet);
+  showLinkedValue($("#triage-height-in"), inches, 1);
+}
+function syncHeightFromFeetInches() {
+  const feet = $("#triage-height-ft").value;
+  const inches = $("#triage-height-in").value;
+  if (feet === "" && inches === "") {
+    $("#triage-height-cm").value = "";
+    return;
+  }
+  showLinkedValue($("#triage-height-cm"),
+    ((Number(feet) || 0) * 12 + (Number(inches) || 0)) * 2.54, 1);
+}
+$("#triage-weight-kg").addEventListener("input", syncWeightFromKg);
+$("#triage-weight-lb").addEventListener("input", syncWeightFromLb);
+$("#triage-height-cm").addEventListener("input", syncHeightFromCm);
+$("#triage-height-ft").addEventListener("input", syncHeightFromFeetInches);
+$("#triage-height-in").addEventListener("input", syncHeightFromFeetInches);
+function openTriageDialog(appointment) {
   const form = $("#rooming-form");
   form.reset();
   form.elements.appointment_id.value = appointment.id;
@@ -528,19 +712,57 @@ function openRoomingDialog(appointment) {
   $("#rooming-visit-reason").value = appointment.reason || "";
   $("#rooming-dialog").showModal();
 }
+const diagnosisFieldIds = { name: "#visit-diagnosis-name", icd10_code: "#visit-diagnosis-code", notes: "#visit-diagnosis-notes" };
+const medicationFieldNames = ["name", "strength", "dose", "route", "frequency", "duration", "quantity", "refills", "instructions"];
+function readMedicationEntry(row) {
+  return Object.fromEntries(medicationFieldNames.map((field) => {
+    const value = row.querySelector(`[data-field="${field}"]`).value.trim();
+    return [field, value || null];
+  }));
+}
+function addMedicationEntry(values = {}) {
+  $("#medication-entries").querySelector(".medication-empty")?.remove();
+  const row = $("#medication-entry-template").content.firstElementChild.cloneNode(true);
+  for (const field of medicationFieldNames) row.querySelector(`[data-field="${field}"]`).value = values[field] ?? "";
+  $("#medication-entries").append(row);
+  refreshMedicationOrderButtons();
+  return row;
+}
+function setMedicationEntries(values) {
+  const container = $("#medication-entries");
+  container.replaceChildren();
+  if (Array.isArray(values) && values.length) values.forEach((entry) => addMedicationEntry(entry));
+  else addMedicationEntry();
+}
+function parseStoredJson(value, fallback) {
+  if (!value) return fallback;
+  try { return JSON.parse(value); } catch { return fallback; }
+}
+function diagnosisTemplateValue() {
+  return Object.fromEntries(Object.entries(diagnosisFieldIds).map(([field, selector]) => {
+    const value = $(selector).value.trim();
+    return [field, value || null];
+  }));
+}
 async function openVisitDialog(appointment) {
   const form = $("#visit-form");
   form.reset();
   form.elements.appointment_id.value = appointment.id;
   const requestId = ++visitHistoryRequest;
-  const visitInputs = [$("#visit-history-reviewed"), $("#visit-assessment"), $("#visit-note-text"),
+  clinicianVisitSaved = false;
+  $("#visit-save-status").textContent = "Complete the diagnosis and any medication details, then save the visit before entering pharmacy information.";
+  setMedicationEntries([]);
+  Object.values(diagnosisFieldIds).forEach((selector) => { $(selector).value = ""; });
+  const visitInputs = [$("#visit-history-reviewed"), ...Object.values(diagnosisFieldIds),
+    ...$("#medication-entries").querySelectorAll("input"), $("#add-medication-entry"),
+    $("#send-medication-order"),
     form.querySelector('[type="submit"]')];
   visitInputs.forEach((input) => { input.disabled = true; });
   $("#visit-history-patient").textContent = "Loading patient history…";
   renderHistoryList("#visit-history-notes", [], () => "", "Loading…");
   renderHistoryList("#visit-history-appointments", [], () => "", "Loading…");
   renderHistoryList("#visit-history-rooming", [], () => "", "Loading…");
-  $("#visit-current-rooming").textContent = "Loading current rooming…";
+  $("#visit-current-rooming").textContent = "Loading current Triage…";
   $("#visit-dialog").showModal();
   showNotice("Loading patient history…");
   try {
@@ -558,19 +780,49 @@ async function openVisitDialog(appointment) {
       "No prior appointments.");
     renderHistoryList("#visit-history-rooming", history.prior_rooming,
       (row) => dateLabel(row.starts_at) + " · " + row.visit_reason + " · " + formatVitals(row),
-      "No prior rooming records.");
+      "No prior Triage records.");
     const currentRooming = history.current_rooming;
     $("#visit-current-rooming").textContent = currentRooming
       ? currentRooming.visit_reason + " · " + formatVitals(currentRooming)
-      : "Rooming has not been recorded for this visit.";
+      : "Triage has not been recorded for this visit.";
+    $("#visit-legacy-note").hidden = true;
+    $("#visit-legacy-note").textContent = "";
     if (history.clinician_visit) {
       $("#visit-history-reviewed").checked = Boolean(history.clinician_visit.history_reviewed);
-      $("#visit-assessment").value = history.clinician_visit.assessment;
-      $("#visit-note-text").value = history.clinician_visit.note_text;
+      clinicianVisitSaved = true;
+      const storedDiagnosis = parseStoredJson(history.clinician_visit.diagnosis_form, null);
+      if (storedDiagnosis) {
+        for (const [field, selector] of Object.entries(diagnosisFieldIds)) $(selector).value = storedDiagnosis[field] || "";
+      } else {
+        $("#visit-diagnosis-name").value = history.clinician_visit.diagnosis || history.clinician_visit.assessment || "";
+      }
+      const storedMedications = parseStoredJson(history.clinician_visit.medications_form, null);
+      setMedicationEntries(storedMedications || (history.clinician_visit.medication
+        ? [{ name: history.clinician_visit.medication }] : []));
+      if (!storedMedications && history.clinician_visit.medication) clinicianVisitSaved = false;
+      const oldNote = !history.clinician_visit.diagnosis && !history.clinician_visit.medication
+        ? history.clinician_visit.note_text : "";
+      $("#visit-legacy-note").hidden = !oldNote;
+      $("#visit-legacy-note").textContent = oldNote
+        ? "Previously saved encounter note (kept for history): " + oldNote : "";
     }
+    renderHistoryList("#visit-medication-orders", history.medication_orders || [],
+      (order) => dateLabel(order.created_at) + " · " + order.medication + " · " +
+        order.pharmacy_name + ", " + order.city + ", " + order.state + " " + order.postal_code,
+      "No medication orders saved for this visit.");
+    $("#visit-save-status").textContent = clinicianVisitSaved
+      ? "This clinician visit is saved. Save any edits before sending medication orders."
+      : "Save the clinician visit before sending medication orders.";
+    refreshMedicationOrderButtons();
     showNotice("");
   } catch (error) {
-    if (requestId === visitHistoryRequest) showNotice(error.message, true);
+    if (requestId === visitHistoryRequest) {
+      clinicianVisitSaved = false;
+      $("#visit-save-status").textContent = "History did not load. Try again before saving the clinician visit.";
+      visitInputs.forEach((input) => { input.disabled = false; });
+      refreshMedicationOrderButtons();
+      showNotice(error.message, true);
+    }
   }
 }
 function renderPlanItems(selector, items) {
@@ -621,58 +873,77 @@ async function refreshRescheduleAvailability() {
     encodeURIComponent(slotDate));
   submit.disabled = select.disabled || select.options.length <= 1;
 }
-function openRescheduleDialog(appointment) {
+async function openRescheduleDialog(appointment) {
   const form = $("#reschedule-form");
   form.reset();
   form.elements.appointment_id.value = appointment.id;
   const dateInput = $("#reschedule-date");
   const today = localDateString(new Date());
-  dateInput.min = today;
   const currentDate = appointment.starts_at.slice(0, 10);
-  dateInput.value = currentDate < today ? today : currentDate;
+  await setInitialAppointmentDate(dateInput, currentDate < today ? "" : currentDate, false);
   $("#reschedule-appointment-label").textContent =
     appointment.first_name + " " + appointment.last_name + " · " + appointment.clinician_name +
     " · currently " + dateLabel(appointment.starts_at);
   $("#reschedule-dialog").showModal();
   refreshRescheduleAvailability();
 }
-function roomingWindowStatus(startsAt) {
-  const start = new Date(startsAt).getTime();
-  if (!Number.isFinite(start)) {
-    return { allowed: false, label: "Rooming unavailable", message: "The appointment time is invalid." };
+function activityActionLabel(action) {
+  const labels = {
+    "appointment.created": "Booked appointment",
+    "appointment.rescheduled": "Rescheduled appointment",
+    "appointment.cancelled": "Cancelled appointment",
+    "appointment.confirmation_email.sent": "Sent confirmation email",
+    "appointment.confirmation_email.failed": "Confirmation email failed",
+    "appointment.confirmation_email.not_configured": "Confirmation email not configured",
+    "triage.saved": "Completed Triage",
+    "clinician_visit.saved": "Saved clinician visit",
+    "visit_plan.follow_up.created": "Added follow-up",
+    "visit_plan.referral.created": "Added referral",
+    "visit.checkout_completed": "Completed checkout",
+  };
+  return labels[action] || action.replaceAll(".", " ").replaceAll("_", " ");
+}
+async function openAppointmentActivity(appointment) {
+  const dialog = $("#appointment-activity-dialog");
+  const list = $("#appointment-activity-items");
+  $("#appointment-activity-label").textContent =
+    appointment.first_name + " " + appointment.last_name + " · " + dateLabel(appointment.starts_at);
+  list.replaceChildren();
+  const loading = document.createElement("li");
+  loading.textContent = "Loading activity…";
+  list.append(loading);
+  dialog.showModal();
+  try {
+    const items = await api("/api/appointments/" + appointment.id + "/activity");
+    list.replaceChildren();
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.textContent = "No staff actions have been recorded for this appointment.";
+      list.append(empty);
+      return;
+    }
+    for (const item of items) {
+      const row = document.createElement("li");
+      const action = document.createElement("strong");
+      action.textContent = activityActionLabel(item.action);
+      const detail = document.createElement("p");
+      detail.textContent = item.actor + " · " + dateLabel(item.created_at);
+      row.append(action, detail);
+      list.append(row);
+    }
+  } catch (error) {
+    list.replaceChildren();
+    const failure = document.createElement("li");
+    failure.textContent = error.message;
+    list.append(failure);
   }
-  const opensAt = start - 2 * 60 * 60 * 1000;
-  const closesAt = start + 2 * 60 * 60 * 1000;
-  const now = Date.now();
-  if (now < opensAt) {
-    return { allowed: false, label: "Rooming not open", message: "Rooming opens " + dateLabel(new Date(opensAt)) + "." };
-  }
-  if (now > closesAt) {
-    return { allowed: false, label: "Rooming closed", message: "Rooming closed " + dateLabel(new Date(closesAt)) + "." };
-  }
-  return { allowed: true, label: "Room patient", message: "" };
 }
 function renderAppointments() {
   const receptionRows = appointments.map((a) => {
-    const actions = [];
-    const canStartRooming = currentUser.role === "receptionist" &&
-      (a.status === "scheduled" || (a.status === "checked_in" && !a.has_rooming));
-    if (canStartRooming) {
-      const windowStatus = roomingWindowStatus(a.starts_at);
-      const roomButton = actionButton(windowStatus.label, "button button-small button-primary", () => {
-        const currentWindow = roomingWindowStatus(a.starts_at);
-        if (!currentWindow.allowed) {
-          showNotice(currentWindow.message, true);
-          return;
-        }
-        openRoomingDialog(a);
-      });
-      roomButton.disabled = !windowStatus.allowed;
-      if (!windowStatus.allowed) roomButton.title = windowStatus.message;
-      actions.push(roomButton);
-    }
+    const actions = [actionButton("Activity", "button button-small button-quiet", () => openAppointmentActivity(a))];
     if (currentUser.role === "receptionist" && a.status === "scheduled") {
-      actions.push(actionButton("Reschedule", "button button-small button-quiet", () => openRescheduleDialog(a)));
+      actions.push(actionButton("Reschedule", "button button-small button-quiet", () =>
+        openRescheduleDialog(a).catch((error) => showNotice(error.message, true))));
       actions.push(actionButton("Cancel", "button button-small button-danger", async () => {
         if (!window.confirm("Cancel this appointment?")) return;
         try { await api("/api/appointments/" + a.id + "/cancel", { method: "POST", body: "{}" }); await refresh(); showNotice("Appointment cancelled."); }
@@ -711,6 +982,23 @@ function renderAppointments() {
   enableTableFiltersAndSorting($("#clinician-appointments"), clinicianRows,
     $("#clinician-appointment-count"), "visits");
 }
+function renderTriageAppointments() {
+  const rows = appointments.map((a) => {
+    const actions = a.has_rooming
+      ? []
+      : [actionButton("Triage", "button button-small button-primary", () => openTriageDialog(a))];
+    const status = a.has_rooming ? "Triage complete" : statusBadge(a.status);
+    const row = toRow([
+      a.first_name + " " + a.last_name, dateLabel(a.starts_at), a.reason,
+      a.clinician_name, status,
+    ], actions);
+    row.cells[1].dataset.sortValue = a.starts_at;
+    row.cells[4].dataset.sortValue = a.has_rooming ? "Triage complete" : a.status;
+    return row;
+  });
+  enableTableFiltersAndSorting($("#triage-appointments"), rows,
+    $("#triage-appointment-count"), "appointments");
+}
 async function refreshPatientWorkspace() {
   patientProfile = await api("/api/patient/me");
   $("#patient-booking-specialty").value = patientProfile.care_specialty;
@@ -728,7 +1016,7 @@ async function refreshPatientWorkspace() {
       select.append(new Option(clinician.display_name + " · " + clinician.specialty, clinician.username));
     }
   }
-  setInitialAppointmentDate($("#patient-appointment-date"));
+  await setInitialAppointmentDate($("#patient-appointment-date"));
   await refreshPatientAvailability();
   const rows = await api("/api/patient/appointments");
   const patientRows = rows.map((appointment) => {
@@ -744,13 +1032,31 @@ async function refreshPatientWorkspace() {
   enableTableFiltersAndSorting($("#patient-appointments"), patientRows,
     $("#patient-appointment-count"), "visits");
 }
+function roleLabel(role) {
+  return ({
+    admin: "Administrator", receptionist: "Receptionist",
+    medical_assistant: "Medical Assistant", clinician: "Clinician",
+  })[role] || role;
+}
+function openStaffPasswordReset(staff) {
+  const form = $("#staff-password-reset-form");
+  form.reset();
+  form.elements.staff_id.value = staff.id;
+  $("#staff-password-reset-name").textContent = "Set a temporary password for " + staff.display_name + ". Share it privately; the staff member can change it after signing in.";
+  $("#staff-password-reset-dialog").showModal();
+}
 async function renderAdmin() {
   const [staff, events, specialties] = await Promise.all([api("/api/staff"), api("/api/audit"), api("/api/specialties")]);
   const specialtySelect = $("#staff-specialty");
   specialtySelect.replaceChildren(new Option("Choose a specialty", ""), ...specialties.map((specialty) => new Option(specialty, specialty)));
-  const staffRows = staff.map((s) => toRow([
-    s.display_name, s.username, s.role, s.specialty || "—", s.active ? "Active" : "Inactive",
-  ]));
+  const staffRows = staff.map((s) => {
+    const actions = s.active && s.id !== currentUser.id
+      ? [actionButton("Reset password", "button button-small button-quiet", () => openStaffPasswordReset(s))]
+      : [];
+    return toRow([
+      s.display_name, s.username, roleLabel(s.role), s.specialty || "—", s.active ? "Active" : "Inactive",
+    ], actions);
+  });
   enableTableFiltersAndSorting($("#staff-rows"), staffRows, $("#staff-count"), "staff accounts");
   const auditRows = events.map((event) => {
     const row = toRow([
@@ -768,8 +1074,388 @@ function updateStaffSpecialtyField() {
   $("#staff-specialty").required = needsSpecialty;
 }
 $("#staff-role").addEventListener("change", updateStaffSpecialtyField);
+
+const reportUi = {
+  receptionist_activity: { select: "#activity-saved-reports", editor: "#activity-report-json", preview: "#activity-report-preview", status: "#activity-report-status", save: "#save-activity-report", delete: "#delete-activity-report" },
+  triage: { select: "#triage-saved-reports", editor: "#triage-report-json", preview: "#triage-report-preview", status: "#triage-report-status", save: "#save-triage-report", delete: "#delete-triage-report" },
+  clinician_visit: { select: "#clinician-saved-reports", editor: "#clinician-report-json", preview: "#clinician-report-preview", status: "#clinician-report-status", save: "#save-clinician-report", delete: "#delete-clinician-report" },
+};
+const agentReportDrafts = {};
+const reportMetadata = {};
+function reportEscape(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
+}
+function reportLabel(value) {
+  const knownActions = {
+    "appointment.created": "Appointment booked",
+    "appointment.rescheduled": "Appointment rescheduled",
+    "appointment.cancelled": "Appointment cancelled",
+    "appointment.checked_in": "Patient checked in",
+    "visit.checkout_completed": "Visit checkout completed",
+    "patient.created": "Patient record created",
+    "patient.updated": "Patient record updated",
+    "patient.specialty_added": "Care area added",
+    "visit_note.created": "Visit note created",
+  };
+  if (knownActions[value]) return knownActions[value];
+  return String(value).replaceAll("_", " ").replaceAll(".", " · ").replace(/\b\w/g, (letter) => letter.toUpperCase());
+}
+function reportDateTime(value) {
+  if (!value) return "";
+  const parsed = new Date(value);
+  return Number.isNaN(parsed.getTime()) ? String(value) : parsed.toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+}
+function reportEditField(path, label, value) {
+  const key = String(path[path.length - 1] ?? "");
+  const pathData = reportEscape(JSON.stringify(path));
+  const valueText = value === null || value === undefined ? "" : String(value);
+  if (key === "occurred_at") {
+    const parsed = valueText ? new Date(valueText) : null;
+    const local = parsed && !Number.isNaN(parsed.getTime())
+      ? new Date(parsed.getTime() - parsed.getTimezoneOffset() * 60000).toISOString().slice(0, 16) : "";
+    return `<label class="report-edit-field"><span>${reportEscape(label)}</span><input data-report-path="${pathData}" data-report-kind="datetime" type="datetime-local" value="${reportEscape(local)}"></label>`;
+  }
+  if (key === "due_date") return `<label class="report-edit-field"><span>${reportEscape(label)}</span><input data-report-path="${pathData}" data-report-kind="date" type="date" value="${reportEscape(valueText.slice(0, 10))}"></label>`;
+  if (typeof value === "boolean" || ["patient_confirmed", "appointment_confirmed"].includes(key)) {
+    return `<label class="report-edit-field"><span>${reportEscape(label)}</span><select data-report-path="${pathData}" data-report-kind="boolean"><option value="" ${value === null ? "selected" : ""}>Not recorded</option><option value="true" ${value === true ? "selected" : ""}>Yes</option><option value="false" ${value === false ? "selected" : ""}>No</option></select></label>`;
+  }
+  const numeric = typeof value === "number" || ["bookings", "reschedules", "cancellations", "checkouts", "other", "systolic_bp", "diastolic_bp", "pulse", "temperature_c", "respiratory_rate", "oxygen_saturation", "weight_kg", "height_cm"].includes(key);
+  const inputType = numeric ? "number" : "text";
+  const displayValue = key === "action" && valueText.includes(".") ? reportLabel(valueText) : valueText;
+  const control = !numeric && (valueText.length > 90 || ["period_summary", "visit_summary", "notes", "instructions", "description"].includes(key))
+    ? `<textarea data-report-path="${pathData}" data-report-kind="text" rows="3">${reportEscape(displayValue)}</textarea>`
+    : `<input data-report-path="${pathData}" data-report-kind="${numeric ? "number" : "text"}" type="${inputType}" ${numeric ? 'step="any"' : ""} value="${reportEscape(displayValue)}">`;
+  return `<label class="report-edit-field"><span>${reportEscape(label)}</span>${control}</label>`;
+}
+function reportSection(title, content) {
+  return `<section class="report-section"><h4>${reportEscape(title)}</h4>${content}</section>`;
+}
+function reportFields(object, path = []) {
+  if (!object || typeof object !== "object" || Array.isArray(object)) return '<p class="report-empty">No fields recorded</p>';
+  const fields = Object.entries(object);
+  if (!fields.length) return '<p class="report-empty">No fields recorded</p>';
+  return `<div class="report-field-grid">${fields.map(([key, value]) => {
+    const label = path[0] === "diagnosis" && key === "name" ? "Diagnosis" : reportLabel(key);
+    return reportEditField([...path, key], label, value);
+  }).join("")}</div>`;
+}
+function reportList(title, items, path, addItem) {
+  if (!Array.isArray(items)) items = [];
+  const addButton = addItem === undefined ? "" : `<button class="button button-quiet report-add" type="button" data-report-add="${reportEscape(JSON.stringify(path))}" data-report-add-item="${reportEscape(JSON.stringify(addItem))}">Add item</button>`;
+  if (!items.length) return reportSection(title, `<p class="report-empty">None recorded</p>${addButton}`);
+  const cards = items.map((item, index) => {
+    const itemPath = [...path, index];
+    const remove = `<button class="report-remove" type="button" data-report-remove="${reportEscape(JSON.stringify(itemPath))}" aria-label="Remove ${reportEscape(title)} entry">Remove</button>`;
+    if (item && typeof item === "object" && !Array.isArray(item)) {
+      return `<article class="report-record"><div class="report-record-heading"><h5>${reportEscape(reportLabel(item.action || `${title} entry ${index + 1}`))}</h5>${remove}</div>${reportFields(item, itemPath)}</article>`;
+    }
+    return `<article class="report-record"><div class="report-record-heading"><h5>${reportEscape(`${title} ${index + 1}`)}</h5>${remove}</div>${reportEditField(itemPath, "Details", item)}</article>`;
+  }).join("");
+  return reportSection(title, `<div class="report-record-grid">${cards}</div>${addButton}`);
+}
+function renderAgentReport(type, report, metadata = {}) {
+  const target = $(reportUi[type].preview);
+  if (!target) return;
+  if (!report || typeof report !== "object" || Array.isArray(report)) {
+    target.innerHTML = '<p class="report-placeholder">Generate a report to begin.</p>';
+    agentReportDrafts[type] = null;
+    $(reportUi[type].editor).value = "";
+    return;
+  }
+  agentReportDrafts[type] = JSON.parse(JSON.stringify(report));
+  $(reportUi[type].editor).value = JSON.stringify(agentReportDrafts[type]);
+  const title = type === "receptionist_activity" ? "Activity report" : type === "triage" ? "Triage report" : "Diagnosis and medication report";
+  const eyebrow = type === "receptionist_activity" ? "RECEPTIONIST ACTIVITY" : type === "triage" ? "MEDICAL ASSISTANT TRIAGE" : "CLINICIAN VISIT";
+  const metaTime = metadata.generated_at || metadata.created_at;
+  const meta = [metadata.created_by && `Prepared by ${metadata.created_by}`, metaTime && reportDateTime(metaTime),
+    metadata.updated_at && metadata.updated_at !== metaTime && `Updated ${reportDateTime(metadata.updated_at)}`].filter(Boolean).join(" · ");
+  let body = "";
+  if (type === "receptionist_activity") {
+    const totals = report.activity_totals || {};
+    const labels = { bookings: "Bookings", reschedules: "Reschedules", cancellations: "Cancellations", checkouts: "Checkouts", other: "Other actions" };
+    const stats = Object.entries(labels).map(([key, label]) => reportEditField(["activity_totals", key], label, totals[key] ?? 0)).join("");
+    body = reportSection("Summary", reportEditField(["period_summary"], "Overview", report.period_summary)) + reportSection("Activity at a glance", `<div class="report-stat-grid">${stats}</div>`) + reportList("Notable events", report.notable_events, ["notable_events"], { occurred_at: "", action: "", description: "" }) + reportList("Follow-up actions", report.follow_up_actions, ["follow_up_actions"], "") + reportList("Data gaps", report.data_gaps, ["data_gaps"], "");
+  } else if (type === "triage") {
+    const vitals = report.vitals || {};
+    const confirmations = report.confirmation || {};
+    const visitDetails = `<div class="report-field-grid">${reportEditField(["visit_reason"], "Visit reason", report.visit_reason)}${reportEditField(["confirmation", "patient_confirmed"], "Patient confirmed", confirmations.patient_confirmed)}${reportEditField(["confirmation", "appointment_confirmed"], "Appointment confirmed", confirmations.appointment_confirmed)}</div>`;
+    body = reportSection("Visit summary", reportEditField(["visit_summary"], "Summary", report.visit_summary)) + reportSection("Visit details", visitDetails) + reportSection("Recorded measurements", reportFields(vitals, ["vitals"])) + reportList("Handoff notes", report.handoff_notes, ["handoff_notes"], "") + reportList("Data gaps", report.data_gaps, ["data_gaps"], "");
+  } else {
+    const medicationCards = Array.isArray(report.medications) && report.medications.length
+      ? `<div class="report-record-grid">${report.medications.map((medication, index) => `<article class="report-record"><div class="report-record-heading"><h5>Medication ${index + 1}</h5>${`<button class="report-remove" type="button" data-report-remove="${reportEscape(JSON.stringify(["medications", index]))}" aria-label="Remove medication entry">Remove</button>`}</div>${reportFields(medication, ["medications", index])}</article>`).join("")}</div>`
+      : '<p class="report-empty">No medication entries recorded.</p>';
+    body = reportSection("Visit summary", reportEditField(["visit_summary"], "Summary", report.visit_summary)) + reportSection("Diagnosis", reportFields(report.diagnosis, ["diagnosis"])) + reportSection("Medications", medicationCards) + reportList("Pharmacy orders", report.pharmacy_orders, ["pharmacy_orders"], {}) + reportList("Follow-up plan", report.follow_up_items, ["follow_up_items"], { kind: "", summary: "", due_date: null }) + reportList("Data gaps", report.data_gaps, ["data_gaps"], "");
+  }
+  target.innerHTML = `<article class="report-paper"><header class="report-header"><p class="report-kicker">${eyebrow}</p><h3>${title}</h3>${meta ? `<p class="report-metadata">${reportEscape(meta)}</p>` : ""}</header>${body}</article>`;
+  const grid = target.querySelector(".report-stat-grid");
+  if (grid) grid.classList.add("report-metric-grid");
+}
+function setReportPath(target, path, value) {
+  let parent = target;
+  for (const key of path.slice(0, -1)) parent = parent[key];
+  parent[path[path.length - 1]] = value;
+}
+function reportFieldChanged(type, field) {
+  const draft = agentReportDrafts[type];
+  if (!draft) return;
+  const path = JSON.parse(field.dataset.reportPath);
+  const previous = path.reduce((value, key) => value?.[key], draft);
+  const kind = field.dataset.reportKind;
+  let value = field.value;
+  if (kind === "boolean") value = value === "" ? null : value === "true";
+  else if (kind === "number") value = value === "" ? null : Number(value);
+  else if (kind === "datetime") value = value ? new Date(value).toISOString() : null;
+  else if (kind === "date") value = value || null;
+  else if (value === "" && (previous === null || ["notes", "icd10_code"].includes(path[path.length - 1]))) value = null;
+  setReportPath(draft, path, value);
+  $(reportUi[type].editor).value = JSON.stringify(draft);
+  updateAgentReportSaveButton(type);
+}
+function removeReportEntry(type, path) {
+  const draft = agentReportDrafts[type];
+  if (!draft) return;
+  const parentPath = path.slice(0, -1);
+  const list = parentPath.reduce((value, key) => value[key], draft);
+  list.splice(path[path.length - 1], 1);
+  renderAgentReport(type, draft, reportMetadata[type]);
+  updateAgentReportSaveButton(type);
+}
+function addReportEntry(type, path, value) {
+  const draft = agentReportDrafts[type];
+  if (!draft) return;
+  const list = path.reduce((current, key) => current[key], draft);
+  list.push(value);
+  renderAgentReport(type, draft, reportMetadata[type]);
+  updateAgentReportSaveButton(type);
+}
+async function deleteSavedAgentReport(type) {
+  const config = reportUi[type];
+  const id = Number($(config.select).value);
+  if (!Number.isInteger(id) || id < 1) return;
+  if (!window.confirm("Delete this saved report? This cannot be undone.")) return;
+  try {
+    await api(`/api/reports/${id}`, { method: "DELETE" });
+    await refreshSavedAgentReports(type);
+    $(config.select).value = "";
+    $(config.delete).disabled = true;
+    $(config.status).textContent = "Saved report deleted. Any report draft currently displayed is still unsaved.";
+  } catch (error) {
+    $(config.status).textContent = error.message;
+  }
+}
+function clearAgentReportsForSession() {
+  for (const [type, config] of Object.entries(reportUi)) {
+    delete activeReportScopes[type];
+    delete reportMetadata[type];
+    agentReportDrafts[type] = null;
+    savedAgentReports[type] = [];
+    $(config.editor).value = "";
+    $(config.preview).innerHTML = '<p class="report-placeholder">Generate a report to begin.</p>';
+    $(config.select).replaceChildren(new Option("No saved reports", ""));
+    $(config.delete).disabled = true;
+    $(config.save).disabled = true;
+    $(config.status).textContent = "";
+  }
+}
+function reportScopeFromForm(type) {
+  if (type === "receptionist_activity") return {
+    period_start: $("#activity-period-start").value,
+    period_end: $("#activity-period-end").value,
+  };
+  return { appointment_id: Number($(type === "triage" ? "#triage-report-appointment" : "#clinician-report-appointment").value) };
+}
+function canSaveAgentReport(type) {
+  const config = reportUi[type];
+  const source = $(config.editor).value.trim();
+  if (!source) return false;
+  let report;
+  try { report = JSON.parse(source); }
+  catch { return false; }
+  if (!report || typeof report !== "object" || Array.isArray(report)) return false;
+
+  const scope = activeReportScopes[type] || reportScopeFromForm(type);
+  if (type === "receptionist_activity") {
+    return Boolean(scope.period_start && scope.period_end && scope.period_start <= scope.period_end);
+  }
+  return Number.isInteger(scope.appointment_id) && scope.appointment_id > 0;
+}
+function updateAgentReportSaveButton(type) {
+  $(reportUi[type].save).disabled = !canSaveAgentReport(type);
+}
+function reportScopeText(report) {
+  return report.report_type === "receptionist_activity"
+    ? `${report.period_start} – ${report.period_end}`
+    : `Appointment ${report.appointment_id}`;
+}
+async function refreshSavedAgentReports(type) {
+  const config = reportUi[type];
+  const select = $(config.select);
+  const previous = select.value;
+  const rows = await api("/api/reports?report_type=" + encodeURIComponent(type));
+  savedAgentReports[type] = rows;
+  select.replaceChildren(new Option(rows.length ? "Choose a saved report" : "No saved reports", ""));
+  for (const report of rows) {
+    select.append(new Option(`${reportScopeText(report)} · ${report.created_by || "Unknown creator"} · ${reportDateTime(report.updated_at)}`, String(report.id)));
+  }
+  if (rows.some((row) => String(row.id) === previous)) select.value = previous;
+  $(config.delete).disabled = !select.value;
+}
+function refreshReportAppointmentOptions(type, reportAppointments = appointments) {
+  const selector = type === "triage" ? "#triage-report-appointment" : "#clinician-report-appointment";
+  const select = $(selector);
+  const previous = select.value;
+  const rows = reportAppointments.filter((item) => type === "triage" ? item.has_rooming : item.has_clinician_visit);
+  select.replaceChildren(new Option(type === "triage" ? "Choose a triaged visit" : "Choose a documented visit", ""));
+  for (const item of rows) {
+    select.append(new Option(`${item.first_name} ${item.last_name} · ${dateLabel(item.starts_at)}`, String(item.id)));
+  }
+  if (rows.some((row) => String(row.id) === previous)) select.value = previous;
+}
+async function generateAgentReport(type) {
+  const config = reportUi[type];
+  const button = $(type === "receptionist_activity" ? "#generate-activity-report" : type === "triage" ? "#generate-triage-report" : "#generate-clinician-report");
+  const status = $(config.status);
+  button.disabled = true;
+  status.textContent = "Generating an editable draft with the local Ollama model…";
+  try {
+    const scope = reportScopeFromForm(type);
+    if (type !== "receptionist_activity" && !scope.appointment_id) throw new Error("Choose a visit first.");
+    const result = await api("/api/reports/generate", {
+      method: "POST", body: JSON.stringify({ report_type: type, ...scope }),
+    });
+    activeReportScopes[type] = scope;
+    $(config.editor).value = JSON.stringify(result.report, null, 2);
+    reportMetadata[type] = result.metadata || { created_by: currentUser?.display_name, generated_at: new Date().toISOString() };
+    renderAgentReport(type, result.report, reportMetadata[type]);
+    updateAgentReportSaveButton(type);
+    status.textContent = "Draft ready. Review and edit it, then save when ready.";
+  } catch (error) {
+    status.textContent = error.message;
+    delete activeReportScopes[type];
+    updateAgentReportSaveButton(type);
+  } finally { button.disabled = false; }
+}
+async function saveAgentReport(type) {
+  const config = reportUi[type];
+  const status = $(config.status);
+  const report = agentReportDrafts[type];
+  if (!report || typeof report !== "object") { status.textContent = "Generate or load a report before saving."; return; }
+  if (!activeReportScopes[type]) activeReportScopes[type] = reportScopeFromForm(type);
+  const scope = activeReportScopes[type];
+  try {
+    const saved = await api("/api/reports/save", {
+      method: "POST", body: JSON.stringify({ report_type: type, ...scope, report }),
+    });
+    reportMetadata[type] = { created_by: saved.created_by, created_at: saved.created_at, updated_at: saved.updated_at };
+    renderAgentReport(type, report, reportMetadata[type]);
+    activeReportScopes[type] = type === "receptionist_activity"
+      ? { period_start: saved.period_start, period_end: saved.period_end }
+      : { appointment_id: saved.appointment_id };
+    status.textContent = "Report saved. Saving again updates this report for the same visit or date range.";
+    await refreshSavedAgentReports(type);
+    $(config.select).value = String(saved.id);
+    $(config.delete).disabled = false;
+    updateAgentReportSaveButton(type);
+  } catch (error) { status.textContent = error.message; }
+}
+function loadSavedAgentReport(type) {
+  const config = reportUi[type];
+  const selected = savedAgentReports[type].find((row) => String(row.id) === $(config.select).value);
+  if (!selected) return;
+  $(config.editor).value = JSON.stringify(selected.report, null, 2);
+  reportMetadata[type] = { created_by: selected.created_by, created_at: selected.created_at, updated_at: selected.updated_at };
+  renderAgentReport(type, selected.report, reportMetadata[type]);
+  activeReportScopes[type] = type === "receptionist_activity"
+    ? { period_start: selected.period_start, period_end: selected.period_end }
+    : { appointment_id: selected.appointment_id };
+  if (type === "receptionist_activity") {
+    $("#activity-period-start").value = selected.period_start;
+    $("#activity-period-end").value = selected.period_end;
+  } else {
+    $(type === "triage" ? "#triage-report-appointment" : "#clinician-report-appointment").value = String(selected.appointment_id);
+  }
+  updateAgentReportSaveButton(type);
+  $(config.status).textContent = "Saved report loaded. Edit it and save to update the same report.";
+}
+function setDefaultActivityRange() {
+  if ($("#activity-period-start").value && $("#activity-period-end").value) return;
+  const end = new Date();
+  const start = new Date(end);
+  start.setDate(start.getDate() - 6);
+  $("#activity-period-start").value = localDateString(start);
+  $("#activity-period-end").value = localDateString(end);
+}
+$("#generate-activity-report").addEventListener("click", () => generateAgentReport("receptionist_activity"));
+$("#generate-triage-report").addEventListener("click", () => generateAgentReport("triage"));
+$("#generate-clinician-report").addEventListener("click", () => generateAgentReport("clinician_visit"));
+$("#save-activity-report").addEventListener("click", () => saveAgentReport("receptionist_activity"));
+$("#save-triage-report").addEventListener("click", () => saveAgentReport("triage"));
+$("#save-clinician-report").addEventListener("click", () => saveAgentReport("clinician_visit"));
+$("#load-activity-report").addEventListener("click", () => loadSavedAgentReport("receptionist_activity"));
+$("#load-triage-report").addEventListener("click", () => loadSavedAgentReport("triage"));
+$("#load-clinician-report").addEventListener("click", () => loadSavedAgentReport("clinician_visit"));
+for (const selector of ["#activity-period-start", "#activity-period-end"]) {
+  $(selector).addEventListener("change", () => { delete activeReportScopes.receptionist_activity; updateAgentReportSaveButton("receptionist_activity"); });
+}
+$("#triage-report-appointment").addEventListener("change", () => { delete activeReportScopes.triage; updateAgentReportSaveButton("triage"); });
+$("#clinician-report-appointment").addEventListener("change", () => { delete activeReportScopes.clinician_visit; updateAgentReportSaveButton("clinician_visit"); });
+for (const [type, config] of Object.entries(reportUi)) {
+  $(config.preview).addEventListener("input", (event) => {
+    const field = event.target.closest("[data-report-path]");
+    if (field) reportFieldChanged(type, field);
+  });
+  $(config.preview).addEventListener("change", (event) => {
+    const field = event.target.closest("[data-report-path]");
+    if (field) reportFieldChanged(type, field);
+  });
+  $(config.preview).addEventListener("click", (event) => {
+    const remove = event.target.closest("[data-report-remove]");
+    if (remove) removeReportEntry(type, JSON.parse(remove.dataset.reportRemove));
+    const add = event.target.closest("[data-report-add]");
+    if (add) addReportEntry(type, JSON.parse(add.dataset.reportAdd), JSON.parse(add.dataset.reportAddItem));
+  });
+  $(config.select).addEventListener("change", () => { $(config.delete).disabled = !$(config.select).value; });
+  $(config.delete).addEventListener("click", () => deleteSavedAgentReport(type));
+}
+
+async function showWorkflowDiagram() {
+  const button = $("#workflow-toggle");
+  const panel = $("#workflow-panel");
+  const opening = panel.hidden;
+  panel.hidden = !opening;
+  button.setAttribute("aria-expanded", String(opening));
+  button.textContent = opening ? "Hide workflow" : "Show workflow";
+  if (!opening || workflowDiagramLoaded) return;
+  const status = $("#workflow-status");
+  status.textContent = "Loading workflow…";
+  try {
+    const response = await fetch("/workflow.mmd", { cache: "no-store" });
+    if (!response.ok) throw new Error("Could not load the workflow diagram (HTTP " + response.status + ").");
+    if (!window.mermaid) throw new Error("The Mermaid renderer did not load.");
+    window.mermaid.initialize({ startOnLoad: false, securityLevel: "strict", theme: "neutral" });
+    const diagram = await response.text();
+    const { svg } = await window.mermaid.render("clinic-workflow-" + Date.now(), diagram);
+    const parsedSvg = new DOMParser().parseFromString(svg, "image/svg+xml").documentElement;
+    const diagramSvg = document.importNode(parsedSvg, true);
+    diagramSvg.classList.add("clinic-workflow-svg");
+    $("#workflow-mermaid").replaceChildren(diagramSvg);
+    workflowDiagramLoaded = true;
+    status.textContent = "Workflow generated from the LangGraph process graph.";
+  } catch (error) { status.textContent = error.message; }
+}
+$("#workflow-toggle").addEventListener("click", showWorkflowDiagram);
+
 async function refresh() {
-  if (currentUser.role === "receptionist" || currentUser.role === "clinician") {
+  if (currentUser.role === "medical_assistant") {
+    const [queue, reportAppointments] = await Promise.all([
+      api("/api/triage/appointments"),
+      api("/api/reports/appointments?report_type=triage"),
+    ]);
+    appointments = queue;
+    renderTriageAppointments();
+    refreshReportAppointmentOptions("triage", reportAppointments);
+    await refreshSavedAgentReports("triage");
+  } else if (currentUser.role === "receptionist" || currentUser.role === "clinician") {
     [patients, appointments] = await Promise.all([api("/api/patients"), api("/api/appointments")]);
     renderPatients();
     if (currentUser.role === "receptionist") {
@@ -777,6 +1463,13 @@ async function refresh() {
     }
     renderAppointments();
     refreshAiAppointmentOptions();
+    if (currentUser.role === "receptionist") {
+      setDefaultActivityRange();
+      await refreshSavedAgentReports("receptionist_activity");
+    } else {
+      refreshReportAppointmentOptions("clinician_visit");
+      await refreshSavedAgentReports("clinician_visit");
+    }
   } else if (currentUser.role === "admin") {
     await renderAdmin();
   } else if (currentUser.role === "patient") {
@@ -790,24 +1483,26 @@ function enterWorkspace(user) {
   $("#signed-in").hidden = false;
   $("#user-label").textContent = user.display_name;
   $("#welcome-title").textContent = "Hello, " + user.display_name.split(" ")[0];
-  $("#role-chip").textContent = user.role;
+  $("#role-chip").textContent = roleLabel(user.role);
   $("#role-chip").className = "role-chip role-" + user.role;
   for (const view of document.querySelectorAll(".role-view")) view.hidden = true;
   const view = user.role === "admin" ? "#admin-view" : user.role === "clinician" ? "#clinician-view" :
-    user.role === "patient" ? "#patient-view" : "#receptionist-view";
+    user.role === "medical_assistant" ? "#triage-view" :
+      user.role === "patient" ? "#patient-view" : "#receptionist-view";
   $(view).hidden = false;
-  $("#ai-assistant").hidden = user.role === "patient";
+  $("#ai-assistant").hidden = user.role === "patient" || user.role === "medical_assistant";
   for (const block of document.querySelectorAll("[data-ai-role]")) {
     block.hidden = !block.dataset.aiRole.split(",").includes(user.role);
   }
-  if (user.role !== "patient") refreshAiStatus();
-  else refreshPatientChatStatus();
-  if (user.role === "receptionist") setInitialAppointmentDate();
+  if (user.role === "patient") refreshPatientChatStatus();
+  else if (user.role !== "medical_assistant") refreshAiStatus();
+  if (user.role === "receptionist") setInitialAppointmentDate().catch((error) => showNotice(error.message, true));
   refresh().catch((error) => showNotice(error.message, true));
 }
 $("#login-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   showNotice("");
+  if (!$("#username").value) { showNotice("Choose an account for your role.", true); return; }
   try {
     const user = await api("/api/login", { method: "POST", body: JSON.stringify({
       username: $("#username").value, password: $("#password").value,
@@ -822,7 +1517,6 @@ $("#ai-message-form").addEventListener("submit", async (event) => {
 });
 $("#ai-operations-button").addEventListener("click", async (event) => {
   const result = await runAi("/api/ai/operations", {}, $("#ai-operations-output"), event.currentTarget);
-  if (result?.aggregate) $("#ai-operations-output").textContent += "\n\nAggregate counts:\n" + JSON.stringify(result.aggregate, null, 2);
 });
 $("#ai-summary-button").addEventListener("click", async (event) => {
   await runAi("/api/ai/visit-summary", { appointment_id: $("#ai-clinician-appointment").value }, $("#ai-clinician-output"), event.currentTarget);
@@ -831,16 +1525,54 @@ $("#ai-referral-button").addEventListener("click", async (event) => {
   await runAi("/api/ai/referral", { appointment_id: $("#ai-clinician-appointment").value }, $("#ai-clinician-output"), event.currentTarget);
 });
 $("#ai-structure-note-button").addEventListener("click", async (event) => {
-  const assessment = $("#visit-assessment").value.trim();
-  const note = $("#visit-note-text").value.trim();
-  if (!assessment && !note) { $("#ai-structure-note-output").textContent = "Enter clinician-authored text in the fields first."; return; }
+  const diagnosis = diagnosisTemplateValue();
+  const medications = [...$("#medication-entries").querySelectorAll(".medication-entry")].map(readMedicationEntry);
+  if (!Object.values(diagnosis).some(Boolean) && !medications.some((entry) => Object.values(entry).some(Boolean))) {
+    $("#ai-structure-note-output").textContent = "Enter clinician-provided diagnosis or medication details first."; return;
+  }
   const result = await runAi("/api/ai/structure-note", {
     appointment_id: $("#visit-form").elements.appointment_id.value,
-    text: "Assessment:\n" + assessment + "\n\nEncounter note:\n" + note,
+    text: JSON.stringify({ diagnosis, medications }),
   }, $("#ai-structure-note-output"), event.currentTarget);
   if (result) {
-    $("#visit-assessment").value = result.assessment || "";
-    $("#visit-note-text").value = result.note_text || "";
+    if (typeof result.diagnosis === "string") {
+      if (result.diagnosis.trim()) $("#visit-diagnosis-name").value = result.diagnosis;
+    } else if (result.diagnosis && typeof result.diagnosis === "object") {
+      for (const [field, selector] of Object.entries(diagnosisFieldIds)) {
+        const suggestion = result.diagnosis[field];
+        if (suggestion != null && String(suggestion).trim()) $(selector).value = String(suggestion);
+      }
+    }
+    if (Array.isArray(result.medications)) {
+      const suggestions = result.medications.filter((entry) =>
+        entry && Object.values(entry).some((value) => value != null && String(value).trim()));
+      if (suggestions.length) setMedicationEntries(suggestions);
+    }
+    clinicianVisitSaved = false;
+    $("#visit-save-status").textContent = "Ollama filled the form. Save the clinician visit before sending medication orders.";
+    refreshMedicationOrderButtons();
+    const organizedDiagnosis = diagnosisTemplateValue();
+    const organizedMedications = [...$("#medication-entries").querySelectorAll(".medication-entry")].map(readMedicationEntry);
+    const lines = ["Ollama organized the entered details. Review these fields before saving.", "", "Diagnosis"];
+    const diagnosisLabels = { name: "Diagnosis", icd10_code: "ICD-10 code", notes: "Notes" };
+    const diagnosisLines = Object.entries(diagnosisLabels)
+      .filter(([field]) => organizedDiagnosis[field])
+      .map(([field, label]) => `${label}: ${organizedDiagnosis[field]}`);
+    lines.push(...(diagnosisLines.length ? diagnosisLines : ["No diagnosis details entered."]));
+    lines.push("", "Medications");
+    const medicationLabels = {
+      name: "Name", strength: "Strength", dose: "Dose", route: "Route", frequency: "Frequency",
+      duration: "Duration", quantity: "Quantity", refills: "Refills", instructions: "Instructions",
+    };
+    const filledMedications = organizedMedications.filter((entry) => Object.values(entry).some(Boolean));
+    if (!filledMedications.length) lines.push("No medication details entered.");
+    filledMedications.forEach((entry, index) => {
+      lines.push("", `Medication ${index + 1}`);
+      for (const [field, label] of Object.entries(medicationLabels)) {
+        if (entry[field]) lines.push(`${label}: ${entry[field]}`);
+      }
+    });
+    $("#ai-structure-note-output").textContent = lines.join("\n");
   }
 });
 $("#ai-search-form").addEventListener("submit", async (event) => {
@@ -855,6 +1587,58 @@ $("#patient-login-form").addEventListener("submit", async (event) => {
     const result = await api("/api/patient/login", { method: "POST", body: JSON.stringify(values) });
     enterWorkspace(result.user);
   } catch (error) { showNotice(error.message, true); }
+});
+$("#show-patient-reset").addEventListener("click", () => {
+  $("#patient-login-form").hidden = true;
+  $("#patient-signup-form").hidden = true;
+  $("#patient-verification-form").hidden = true;
+  $("#patient-reset-request-form").hidden = false;
+  $("#patient-reset-complete-form").hidden = true;
+  $("#patient-reset-request-email").value = $("#patient-login-email").value;
+});
+$("#show-patient-login-from-reset-request").addEventListener("click", () => {
+  $("#patient-reset-request-form").hidden = true;
+  $("#patient-login-form").hidden = false;
+});
+$("#show-patient-login-from-reset-complete").addEventListener("click", () => {
+  $("#patient-reset-complete-form").hidden = true;
+  $("#patient-login-form").hidden = false;
+});
+$("#patient-reset-request-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const email = $("#patient-reset-request-email").value;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const result = await api("/api/patient/password/reset/request", {
+      method: "POST", body: JSON.stringify({ email }),
+    });
+    $("#patient-reset-complete-email").value = email;
+    $("#patient-reset-help").textContent = result.message;
+    form.hidden = true;
+    $("#patient-reset-complete-form").hidden = false;
+  } catch (error) { showNotice(error.message, true); }
+  finally { submit.disabled = false; }
+});
+$("#patient-reset-complete-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const result = await api("/api/patient/password/reset/complete", {
+      method: "POST", body: JSON.stringify(values),
+    });
+    form.reset();
+    form.hidden = true;
+    $("#patient-login-form").hidden = false;
+    $("#patient-login-email").value = values.email;
+    $("#patient-login-password").value = "";
+    showNotice(result.message);
+  } catch (error) { showNotice(error.message, true); }
+  finally { submit.disabled = false; }
 });
 $("#show-patient-signup").addEventListener("click", () => {
   $("#patient-login-form").hidden = true;
@@ -914,55 +1698,69 @@ $("#patient-verification-form").addEventListener("submit", async (event) => {
     enterWorkspace(result.user);
   } catch (error) { showNotice(error.message, true); }
 });
-function fillDemoLogin(username) {
-  $("#username").value = username;
-  $("#password").value = "demo-only-change-me";
-  $("#password").focus();
-}
-for (const button of document.querySelectorAll("[data-user]")) {
-  button.addEventListener("click", () => fillDemoLogin(button.dataset.user));
-}
-async function loadDemoClinicians() {
-  const container = $("#demo-clinicians");
-  const status = $("#demo-clinician-status");
+async function loadLoginOptions() {
+  const status = $("#login-options-status");
+  const selectors = {
+    receptionist: $("#login-receptionist"),
+    medical_assistant: $("#login-medical-assistant"),
+    clinician: $("#login-clinician"),
+    admin: $("#login-admin"),
+  };
+  let accounts = [];
+  for (const select of Object.values(selectors)) {
+    select.addEventListener("change", () => {
+      for (const other of Object.values(selectors)) if (other !== select) other.value = "";
+      $("#username").value = select.value;
+      const account = accounts.find((item) => item.username === select.value);
+      $("#password").value = account?.uses_sample_password ? "demo-only-change-me" : "";
+    });
+  }
   try {
-    const options = await api("/api/demo-clinicians");
-    container.replaceChildren();
-    for (const clinician of options) {
-      const button = document.createElement("button");
-      button.type = "button";
-      const avatar = document.createElement("span");
-      avatar.className = "avatar avatar-green";
-      avatar.textContent = clinician.display_name.split(/\s+/).map((part) => part[0]).slice(0, 2).join("").toUpperCase();
-      const label = document.createElement("span");
-      const name = document.createElement("b");
-      name.textContent = clinician.display_name;
-      const specialty = document.createElement("small");
-      specialty.textContent = "Clinician · " + (clinician.specialty || "General");
-      label.append(name, specialty);
-      const arrow = document.createElement("span");
-      arrow.className = "arrow";
-      arrow.textContent = "↗";
-      button.append(avatar, label, arrow);
-      button.addEventListener("click", () => fillDemoLogin(clinician.username));
-      container.append(button);
+    accounts = await api("/api/login-options");
+    const labels = {
+      receptionist: "Select a receptionist",
+      medical_assistant: "Select a medical assistant",
+      clinician: "Select a clinician",
+      admin: "Select an administrator",
+    };
+    for (const [role, select] of Object.entries(selectors)) {
+      select.replaceChildren(new Option(labels[role], ""));
+      const matches = accounts.filter((account) => account.role === role);
+      for (const account of matches) {
+        const suffix = role === "clinician" && account.specialty ? " · " + account.specialty : "";
+        select.append(new Option(account.display_name + suffix, account.username));
+      }
+      select.disabled = matches.length === 0;
     }
-    if (options.length) {
-      status.hidden = true;
-      status.textContent = "";
-    } else {
-      status.hidden = false;
-      status.textContent = "No active clinician accounts are available.";
-    }
+    status.textContent = "Select your account. If the password field is empty, enter the password you were given.";
   } catch {
-    status.hidden = false;
-    status.textContent = "Clinician accounts could not load. You can still sign in by username.";
+    status.textContent = "Staff accounts could not load. Refresh the page and try again.";
   }
 }
-loadDemoClinicians();
+loadLoginOptions();
+$("#change-password-open").addEventListener("click", () => {
+  $("#change-password-form").reset();
+  $("#change-password-dialog").showModal();
+});
+$("#change-password-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const values = Object.fromEntries(new FormData(event.currentTarget));
+  const endpoint = currentUser?.role === "patient"
+    ? "/api/patient/password/change" : "/api/password/change";
+  const submit = event.currentTarget.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const result = await api(endpoint, { method: "POST", body: JSON.stringify(values) });
+    $("#change-password-dialog").close();
+    event.currentTarget.reset();
+    showNotice(result.message || "Password updated.");
+  } catch (error) { showNotice(error.message, true); }
+  finally { submit.disabled = false; }
+});
 $("#logout").addEventListener("click", async () => {
   const endpoint = currentUser?.role === "patient" ? "/api/patient/logout" : "/api/logout";
   try { await api(endpoint, { method: "POST", body: "{}" }); } catch {}
+  clearAgentReportsForSession();
   currentUser = null;
   $("#workspace").hidden = true;
   $("#signed-in").hidden = true;
@@ -1023,7 +1821,7 @@ $("#appointment-form").addEventListener("submit", async (event) => {
     const result = await api("/api/appointments", { method: "POST", body: JSON.stringify(values) });
     form.reset();
     $("#appointment-reason").value = "";
-    setInitialAppointmentDate();
+    await setInitialAppointmentDate();
     await refresh();
     if (result.confirmation_status === "sent") showNotice("Appointment booked. Confirmation email sent.");
     else if (result.confirmation_status === "failed") showNotice("Appointment booked, but the confirmation email failed. Check SMTP settings.", true);
@@ -1069,24 +1867,118 @@ $("#rooming-form").addEventListener("submit", async (event) => {
   values.patient_confirmed = $("#rooming-patient-confirmed").checked;
   values.appointment_confirmed = $("#rooming-appointment-confirmed").checked;
   try {
-    await api("/api/appointments/" + values.appointment_id + "/rooming", { method: "POST", body: JSON.stringify(values) });
+    await api("/api/appointments/" + values.appointment_id + "/triage", { method: "POST", body: JSON.stringify(values) });
     $("#rooming-dialog").close();
     await refresh();
-    showNotice("Rooming saved and patient checked in.");
+    showNotice("Triage saved and patient checked in.");
   } catch (error) { showNotice(error.message, true); }
 });
 $("#visit-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
-  const values = Object.fromEntries(new FormData(form));
+  const values = { appointment_id: form.elements.appointment_id.value };
   values.history_reviewed = $("#visit-history-reviewed").checked;
+  values.diagnosis = diagnosisTemplateValue();
+  values.medications = [...$("#medication-entries").querySelectorAll(".medication-entry")]
+    .map(readMedicationEntry)
+    .filter((entry) => Object.values(entry).some((value) => value !== null && value !== ""));
+  const saveButton = $("#save-clinician-visit");
+  saveButton.disabled = true;
+  $("#visit-save-status").textContent = "Saving clinician visit…";
   try {
     await api("/api/appointments/" + values.appointment_id + "/visit", { method: "POST", body: JSON.stringify(values) });
-    $("#visit-dialog").close();
-    await refresh();
-    showNotice("Clinician visit saved.");
-  } catch (error) { showNotice(error.message, true); }
+    clinicianVisitSaved = true;
+    $("#visit-save-status").textContent = "Clinician visit saved. Complete the pharmacy address below to send medication orders.";
+    showNotice("Clinician visit saved. Pharmacy orders are available below the save button.");
+  } catch (error) {
+    $("#visit-save-status").textContent = error.message;
+    showNotice(error.message, true);
+  } finally {
+    refreshMedicationOrderButtons();
+  }
 });
+const pharmacyRequiredFields = ["#pharmacy-name", "#pharmacy-address1", "#pharmacy-city", "#pharmacy-state", "#pharmacy-zip"];
+function refreshMedicationOrderButtons() {
+  const loadingHistory = $("#visit-history-reviewed").disabled;
+  const pharmacyComplete = pharmacyRequiredFields.every((selector) => $(selector).value.trim());
+  const rows = [...$("#medication-entries").querySelectorAll(".medication-entry")];
+  const entries = rows.map(readMedicationEntry);
+  const hasDiagnosis = Boolean(diagnosisTemplateValue().name);
+  const medicationsComplete = entries.every((entry) =>
+    !Object.values(entry).some(Boolean) || Object.values(entry).every((value) => value !== null));
+  const saveButton = $("#save-clinician-visit");
+  saveButton.disabled = Boolean(loadingHistory || !$("#visit-history-reviewed").checked || !hasDiagnosis || !medicationsComplete);
+  const unsentMedications = rows.filter((row) => readMedicationEntry(row).name && row.dataset.orderSaved !== "true");
+  $("#send-medication-order").disabled = Boolean(loadingHistory || !clinicianVisitSaved || saveButton.disabled || !pharmacyComplete || !unsentMedications.length);
+  const allEntriesComplete = rows.length > 0 && rows.every((row) =>
+    Object.values(readMedicationEntry(row)).every((value) => value !== null));
+  $("#add-medication-entry").disabled = Boolean(loadingHistory || rows.length >= 20 || !allEntriesComplete);
+}
+$("#add-medication-entry").addEventListener("click", () => {
+  const rows = [...$("#medication-entries").querySelectorAll(".medication-entry")];
+  if (rows.length >= 20) {
+    showNotice("A visit can include up to 20 medication entries.", true);
+    return;
+  }
+  if (!rows.length || !rows.every((row) => Object.values(readMedicationEntry(row)).every((value) => value !== null))) return;
+  addMedicationEntry();
+});
+function markClinicianVisitChanged(row = null) {
+  if (row) delete row.dataset.orderSaved;
+  clinicianVisitSaved = false;
+  $("#visit-save-status").textContent = "Save the clinician visit before sending medication orders.";
+  refreshMedicationOrderButtons();
+}
+$("#visit-history-reviewed").addEventListener("change", refreshMedicationOrderButtons);
+for (const selector of Object.values(diagnosisFieldIds)) {
+  $(selector).addEventListener("input", () => markClinicianVisitChanged());
+}
+$("#medication-entries").addEventListener("input", (event) =>
+  markClinicianVisitChanged(event.target.closest(".medication-entry")));
+$("#medication-entries").addEventListener("change", (event) =>
+  markClinicianVisitChanged(event.target.closest(".medication-entry")));
+$("#medication-entries").addEventListener("click", (event) => {
+  const removeButton = event.target.closest("[data-remove-medication]");
+  if (removeButton) {
+    removeButton.closest(".medication-entry").remove();
+    if (!$("#medication-entries").querySelector(".medication-entry")) setMedicationEntries([]);
+    markClinicianVisitChanged();
+  }
+});
+$("#send-medication-order").addEventListener("click", async (event) => {
+  const button = event.currentTarget;
+  if (button.disabled) return;
+  const form = $("#visit-form");
+  const values = Object.fromEntries(new FormData(form));
+  values.appointment_id = form.elements.appointment_id.value;
+  values.diagnosis = diagnosisTemplateValue().name || "";
+  const rows = [...$("#medication-entries").querySelectorAll(".medication-entry")]
+    .filter((row) => readMedicationEntry(row).name && row.dataset.orderSaved !== "true");
+  button.disabled = true;
+  let saved = 0;
+  try {
+    for (const row of rows) {
+      values.medication = readMedicationEntry(row);
+      const order = await api("/api/appointments/" + values.appointment_id + "/medication-orders", {
+        method: "POST", body: JSON.stringify(values),
+      });
+      const item = document.createElement("li");
+      item.textContent = dateLabel(order.created_at) + " · " + order.medication + " · " +
+        order.pharmacy_name + ", " + order.city + ", " + order.state + " " + order.postal_code;
+      $("#visit-medication-orders").prepend(item);
+      row.dataset.orderSaved = "true";
+      saved += 1;
+    }
+    showNotice(`${saved} medication order${saved === 1 ? "" : "s"} saved in the app; none were transmitted to the pharmacy.`);
+  } catch (error) {
+    showNotice(saved ? `${saved} medication order${saved === 1 ? "" : "s"} saved. ${error.message}` : error.message, true);
+  } finally {
+    refreshMedicationOrderButtons();
+  }
+});
+for (const selector of pharmacyRequiredFields) {
+  $(selector).addEventListener(selector === "#pharmacy-state" ? "change" : "input", refreshMedicationOrderButtons);
+}
 $("#plan-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1136,6 +2028,24 @@ $("#patient-appointment-form").addEventListener("submit", async (event) => {
     else showNotice("Appointment booked. Email delivery is not configured.");
   } catch (error) { showNotice(error.message, true); }
 });
+$("#staff-password-reset-form").addEventListener("submit", async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const values = Object.fromEntries(new FormData(form));
+  const staffId = values.staff_id;
+  const submit = form.querySelector('button[type="submit"]');
+  submit.disabled = true;
+  try {
+    const result = await api("/api/staff/" + staffId + "/password/reset", {
+      method: "POST", body: JSON.stringify(values),
+    });
+    $("#staff-password-reset-dialog").close();
+    form.reset();
+    await renderAdmin();
+    showNotice(result.message);
+  } catch (error) { showNotice(error.message, true); }
+  finally { submit.disabled = false; }
+});
 $("#staff-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;
@@ -1148,6 +2058,7 @@ $("#staff-form").addEventListener("submit", async (event) => {
     showNotice("Staff account created.");
   } catch (error) { showNotice(error.message, true); }
 });
+initializeBookingDatePickers();
 (async () => {
   try { await loadSpecialties(); } catch (error) { showNotice(error.message, true); }
   try {

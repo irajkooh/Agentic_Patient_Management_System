@@ -1,0 +1,10 @@
+Draft an objective Medical Assistant Triage report from the supplied visit record. Do not diagnose, interpret a measurement, recommend treatment, or add facts. Keep missing values null and return this exact JSON structure:
+{
+  "visit_summary": "",
+  "visit_reason": "",
+  "vitals": {"systolic_bp": null, "diastolic_bp": null, "pulse": null, "temperature_c": null, "respiratory_rate": null, "oxygen_saturation": null, "weight_kg": null, "height_cm": null},
+  "confirmation": {"patient_confirmed": null, "appointment_confirmed": null},
+  "handoff_notes": [""],
+  "data_gaps": [""]
+}
+Use a neutral clinical-documentation tone. List only explicit workflow handoff details; do not create medical advice.

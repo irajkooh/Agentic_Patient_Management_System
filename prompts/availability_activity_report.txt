@@ -1,0 +1,9 @@
+Draft a concise receptionist activity report for the supplied local-date range. The data already contains only the signed-in receptionist's recorded operational actions. Do not guess missing values. Return this exact JSON structure:
+{
+  "period_summary": "A short factual summary.",
+  "activity_totals": {"bookings": 0, "reschedules": 0, "cancellations": 0, "checkouts": 0, "other": 0},
+  "notable_events": [{"occurred_at": "", "action": "", "description": ""}],
+  "follow_up_actions": [""],
+  "data_gaps": [""]
+}
+Count only supplied operational events. Do not count page views, availability checks, AI activity, report generation, or notification setup events. Use an empty list when a list has no supported entries. Include a follow-up action only when a supplied event explicitly records unresolved work; do not recommend software or policy changes. Do not include patient names or invent appointment outcomes.

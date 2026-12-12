@@ -1,6 +1,9 @@
-cd ~/Codex/AI_Projects/Patient_Management_System
-python3 -m Backend.server
+cd ~/Codex/AI_Projects/Agentic_Patient_Management_System
+uv sync
+source .venv/bin/activate
+python -m Backend.server
 
 For iPhone access on the same trusted Wi-Fi, use this instead:
-cd ~/Codex/AI_Projects/Patient_Management_System
-HOST=0.0.0.0 python3 -m Backend.server
+HOST=0.0.0.0 python -m Backend.server
+
+The local LangGraph agents use Ollama from LLMs/ollama_ai.py. Start Ollama with the configured model for report generation. Reports remain editable drafts until you click Save report.

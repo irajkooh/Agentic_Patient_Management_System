@@ -7,6 +7,8 @@ import os
 import re
 import socket
 import sqlite3
+import sys
+import threading
 import webbrowser
 from http.cookies import SimpleCookie
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -14,7 +16,7 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 from .mailer import SMTPMailer, SMTPSettings
-from .ollama_ai import OllamaClient, OllamaFeatures
+from LLMs.ollama_ai import OllamaClient, OllamaFeatures
 from .port_manager import stop_existing_demo
 from .service import ClinicService, ServiceError
 
@@ -23,6 +25,20 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 FRONTEND_ROOT = PROJECT_ROOT / "Frontend"
 SESSION_COOKIE = "clinic_session"
 PATIENT_SESSION_COOKIE = "patient_session"
+HF_SPACE_MODE = os.environ.get("HF_SPACE", "").strip().lower() in {"1", "true", "yes"}
+HOSTED_DEMO_MODE = os.environ.get("HOSTED_DEMO", "").strip().lower() in {"1", "true", "yes"}
+
+
+def _session_cookie(name: str, value: str, max_age: int) -> str:
+    if HF_SPACE_MODE:
+        attributes = "HttpOnly; SameSite=None; Secure; Partitioned"
+    elif HOSTED_DEMO_MODE:
+        attributes = "HttpOnly; SameSite=Strict; Secure"
+    else:
+        attributes = "HttpOnly; SameSite=Strict"
+    return f"{name}={value}; {attributes}; Path=/; Max-Age={max_age}"
+
+
 MAX_REQUEST_BYTES = 1_000_000
 
 
@@ -43,6 +59,7 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
             return
 
         def _headers(self, content_type: str, cache: str = "no-store") -> None:
+            frame_ancestors = "https://huggingface.co" if HF_SPACE_MODE else "'none'"
             self.send_header("Content-Type", content_type)
             self.send_header("Cache-Control", cache)
             self.send_header("Connection", "close")
@@ -50,7 +67,7 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
             self.send_header("Referrer-Policy", "no-referrer")
             self.send_header("Content-Security-Policy",
                              "default-src 'self'; script-src 'self'; style-src 'self'; "
-                             "img-src 'self' data:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'")
+                             f"img-src 'self' data:; base-uri 'none'; frame-ancestors {frame_ancestors}; form-action 'self'")
 
         def _json(self, status: int, value: object, extra_headers: list[tuple[str, str]] | None = None) -> None:
             body = json.dumps(value, ensure_ascii=False).encode("utf-8")
@@ -97,7 +114,9 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
 
         def _static(self, path: str) -> bool:
             names = {"/": "index.html", "/index.html": "index.html",
-                     "/app.js": "app.js", "/styles.css": "styles.css"}
+                     "/app.js": "app.js", "/styles.css": "styles.css",
+                     "/mermaid.min.js": "mermaid.min.js",
+                     "/workflow.mmd": "workflow.mmd"}
             name = names.get(path)
             if not name:
                 return False
@@ -107,8 +126,10 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
             except FileNotFoundError:
                 self._json(404, {"error": "Page not found."})
                 return True
-            content_type = "text/html; charset=utf-8" if name.endswith(".html") else (
-                "text/javascript; charset=utf-8" if name.endswith(".js") else "text/css; charset=utf-8")
+            content_type = ("text/html; charset=utf-8" if name.endswith(".html") else
+                            "text/javascript; charset=utf-8" if name.endswith(".js") else
+                            "text/plain; charset=utf-8" if name.endswith(".mmd") else
+                            "text/css; charset=utf-8")
             self.send_response(200)
             self._headers(content_type, "no-cache")
             self.send_header("Content-Length", str(len(body)))
@@ -120,11 +141,28 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
         def do_GET(self) -> None:
             parsed = urlsplit(self.path)
             path = parsed.path
+            if path == "/health":
+                self._json(200, {"status": "ok"})
+                return
+            if path == "/api/closed-dates":
+                try:
+                    year = int(parse_qs(parsed.query).get("year", [""])[0])
+                    if year < 1900 or year > 2200:
+                        raise ValueError
+                except ValueError:
+                    self._json(400, {"error": "Choose a valid calendar year."})
+                    return
+                holidays = service.schedule.holiday_dates(year)
+                self._json(200, {
+                    "holidays": {day.isoformat(): name for day, name in holidays.items()},
+                    "closed_dates": service.schedule.closed_dates(year),
+                })
+                return
             if self._static(path):
                 return
             try:
-                if path == "/api/demo-clinicians":
-                    self._json(200, service.list_demo_clinician_logins())
+                if path == "/api/login-options":
+                    self._json(200, service.list_demo_staff_logins())
                     return
                 actor = self._patient_actor() if path.startswith("/api/patient/") else self._actor()
                 if path == "/api/patient/me":
@@ -151,6 +189,12 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                     self._json(200, service.list_specialties(actor))
                 elif path == "/api/patients":
                     self._json(200, service.list_patients(actor))
+                elif path == "/api/triage/appointments":
+                    self._json(200, service.list_triage_appointments(actor))
+                elif path == "/api/reports/appointments":
+                    query = parse_qs(parsed.query)
+                    report_type = query.get("report_type", [""])[0]
+                    self._json(200, service.list_report_appointments(actor, report_type))
                 elif path == "/api/appointments":
                     self._json(200, service.list_appointments(actor))
                 elif path == "/api/clinicians":
@@ -166,6 +210,12 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                     self._json(200, service.list_staff(actor))
                 elif path == "/api/audit":
                     self._json(200, service.list_audit(actor))
+                elif path == "/api/workflow/mermaid":
+                    self._json(200, {"diagram": service.agent_workflow_mermaid()})
+                elif path == "/api/reports":
+                    query = parse_qs(parsed.query)
+                    report_type = query.get("report_type", [None])[0]
+                    self._json(200, service.list_agent_reports(actor, report_type))
                 else:
                     reschedule_slots_match = re.fullmatch(r"/api/appointments/(\d+)/availability", path)
                     if reschedule_slots_match:
@@ -175,11 +225,14 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                             actor, int(reschedule_slots_match.group(1)), slot_date
                         ))
                     else:
-                        appointment_match = re.fullmatch(r"/api/appointments/(\d+)/(history|plan)", path)
+                        appointment_match = re.fullmatch(r"/api/appointments/(\d+)/(history|plan|activity)", path)
                         if appointment_match:
                             appointment_id = int(appointment_match.group(1))
-                            if appointment_match.group(2) == "history":
+                            action = appointment_match.group(2)
+                            if action == "history":
                                 self._json(200, service.get_clinician_history(actor, appointment_id))
+                            elif action == "activity":
+                                self._json(200, service.list_appointment_activity(actor, appointment_id))
                             else:
                                 self._json(200, service.list_plan_items(actor, appointment_id))
                         else:
@@ -213,6 +266,23 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
             path = urlsplit(self.path).path
             try:
                 values = self._body()
+                if path == "/api/patient/password/reset/request":
+                    reset = service.request_patient_password_reset(
+                        str(values.get("email", "")), email_delivery_enabled=mailer is not None
+                    )
+                    if reset:
+                        try:
+                            mailer.send_patient_password_reset(reset["recipient"], reset["code"])
+                        except Exception:
+                            service.revoke_patient_password_reset(reset["code"])
+                    self._json(202, {"message": "If a patient portal account uses that email, a reset code will be sent when clinic email is enabled. If no code arrives, contact clinic staff."})
+                    return
+                if path == "/api/patient/password/reset/complete":
+                    self._json(200, service.complete_patient_password_reset(
+                        str(values.get("email", "")), str(values.get("code", "")),
+                        str(values.get("new_password", "")),
+                    ))
+                    return
                 if path == "/api/patient/signup":
                     result = service.begin_patient_signup(values, email_delivery_enabled=mailer is not None)
                     if result["action"] == "verification_sent":
@@ -229,8 +299,8 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                     )
                     patient_token = service.create_patient_session(actor)
                     self._json(200, {"user": actor}, [
-                        ("Set-Cookie", f"{PATIENT_SESSION_COOKIE}={patient_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"),
-                        ("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+                        ("Set-Cookie", _session_cookie(PATIENT_SESSION_COOKIE, patient_token, 28800)),
+                        ("Set-Cookie", _session_cookie(SESSION_COOKIE, "", 0)),
                     ])
                     return
                 if path == "/api/patient/login":
@@ -239,8 +309,8 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                         raise ServiceError("Email or password is incorrect.", 401)
                     patient_token = service.create_patient_session(actor)
                     self._json(200, {"user": actor}, [
-                        ("Set-Cookie", f"{PATIENT_SESSION_COOKIE}={patient_token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"),
-                        ("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+                        ("Set-Cookie", _session_cookie(PATIENT_SESSION_COOKIE, patient_token, 28800)),
+                        ("Set-Cookie", _session_cookie(SESSION_COOKIE, "", 0)),
                     ])
                     return
                 if path == "/api/login":
@@ -249,8 +319,8 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                         raise ServiceError("Username or password is incorrect.", 401)
                     token = service.create_session(actor)
                     self._json(200, {"user": actor}, [
-                        ("Set-Cookie", f"{SESSION_COOKIE}={token}; HttpOnly; SameSite=Strict; Path=/; Max-Age=28800"),
-                        ("Set-Cookie", f"{PATIENT_SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0"),
+                        ("Set-Cookie", _session_cookie(SESSION_COOKIE, token, 28800)),
+                        ("Set-Cookie", _session_cookie(PATIENT_SESSION_COOKIE, "", 0)),
                     ])
                     return
                 if path.startswith("/api/patient/"):
@@ -262,13 +332,26 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                 if path == "/api/logout":
                     service.logout(token)
                     self._json(200, {"ok": True}, [
-                        ("Set-Cookie", f"{SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                        ("Set-Cookie", _session_cookie(SESSION_COOKIE, "", 0))
                     ])
                 elif path == "/api/patient/logout":
                     service.logout_patient(token)
                     self._json(200, {"ok": True}, [
-                        ("Set-Cookie", f"{PATIENT_SESSION_COOKIE}=; HttpOnly; SameSite=Strict; Path=/; Max-Age=0")
+                        ("Set-Cookie", _session_cookie(PATIENT_SESSION_COOKIE, "", 0))
                     ])
+                elif path == "/api/patient/password/change":
+                    self._json(200, service.change_patient_password(
+                        actor, str(values.get("current_password", "")), str(values.get("new_password", ""))
+                    ))
+                elif path == "/api/password/change":
+                    self._json(200, service.change_staff_password(
+                        actor, str(values.get("current_password", "")), str(values.get("new_password", ""))
+                    ))
+                elif path == "/api/reports/generate":
+                    report_type = str(values.get("report_type", ""))
+                    self._json(200, service.generate_agent_report(actor, report_type, values, ai_features.client))
+                elif path == "/api/reports/save":
+                    self._json(200, service.save_agent_report(actor, values))
                 elif path == "/api/patient/ai/chat":
                     self._json(200, ai_features.patient_chat(actor, values))
                 elif path == "/api/patient/appointments":
@@ -310,20 +393,27 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                                      "confirmation_status": appointment["confirmation_status"]})
                 elif path == "/api/staff":
                     self._json(201, service.create_staff(actor, values))
+                elif re.fullmatch(r"/api/staff/(\d+)/password/reset", path):
+                    staff_id = int(re.fullmatch(r"/api/staff/(\d+)/password/reset", path).group(1))
+                    self._json(200, service.reset_staff_password(
+                        actor, staff_id, str(values.get("new_password", ""))
+                    ))
                 else:
-                    match = re.fullmatch(r"/api/appointments/(\d+)/(rooming|visit|plan|checkout|notes|reschedule|cancel)", path)
+                    match = re.fullmatch(r"/api/appointments/(\d+)/(triage|rooming|visit|medication-orders|plan|checkout|notes|reschedule|cancel)", path)
                     if not match:
                         self._json(404, {"error": "Route not found."})
                     else:
                         appointment_id = int(match.group(1))
                         action = match.group(2)
-                        if action == "rooming":
-                            result = service.record_rooming(actor, appointment_id, values.get("patient_id"), values)
+                        if action in {"triage", "rooming"}:
+                            result = service.record_triage(actor, appointment_id, values.get("patient_id"), values)
                         elif action == "visit":
                             result = service.save_clinician_visit(
                                 actor, appointment_id, values.get("history_reviewed"),
-                                values.get("assessment", ""), values.get("note_text", ""),
+                                values.get("diagnosis"), values.get("medications"),
                             )
+                        elif action == "medication-orders":
+                            result = service.create_medication_order(actor, appointment_id, values)
                         elif action == "plan":
                             result = service.add_plan_item(
                                 actor, appointment_id, values.get("kind", ""),
@@ -351,6 +441,24 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
             except sqlite3.Error:
                 self._json(500, {"error": "The request could not be completed. Please try again."})
 
+        def do_DELETE(self) -> None:
+            if not self._same_origin():
+                self._json(403, {"error": "Cross-origin request denied."})
+                return
+            match = re.fullmatch(r"/api/reports/(\d+)", urlsplit(self.path).path)
+            if not match:
+                self._json(404, {"error": "Report not found."})
+                return
+            try:
+                actor = service.session_user(self._cookie_token())
+                self._json(200, service.delete_agent_report(actor, int(match.group(1))))
+            except ServiceError as error:
+                self._error(error)
+            except (ValueError, TypeError):
+                self._json(400, {"error": "Invalid report identifier."})
+            except sqlite3.Error:
+                self._json(500, {"error": "The request could not be completed. Please try again."})
+
         def do_OPTIONS(self) -> None:
             self.send_response(204)
             self._headers("application/json; charset=utf-8")
@@ -365,11 +473,16 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
 
 def run_server(server: ThreadingHTTPServer, url: str, open_browser: bool = True) -> None:
     if open_browser:
-        try:
-            webbrowser.open(url, new=2)
-        except Exception:
-            # Browser launch failures should not prevent a local server from starting.
-            pass
+        def open_browser_page() -> None:
+            try:
+                webbrowser.open(url, new=2)
+            except Exception:
+                # Browser launch failures should not prevent a local server from starting.
+                pass
+
+        # Start serving before asking macOS to launch the browser. The browser
+        # helper can block while the app is already listening on its port.
+        threading.Thread(target=open_browser_page, name="clinic-open-browser", daemon=True).start()
     try:
         server.serve_forever()
     except KeyboardInterrupt:
@@ -391,10 +504,26 @@ def _lan_ipv4_address() -> str | None:
 
 def main() -> None:
     project_root = Path(__file__).resolve().parents[1]
+    venv_root = project_root / ".venv"
+    venv_python = venv_root / (
+        "Scripts/python.exe" if os.name == "nt" else "bin/python"
+    )
+    if venv_python.is_file() and Path(sys.prefix).resolve() != venv_root.resolve():
+        # Always use this project's environment when it exists. The shell may
+        # have another venv active, which can import the server but not agents.
+        os.execv(str(venv_python), [str(venv_python), "-m", "Backend.server"])
+    try:
+        import langgraph.graph  # noqa: F401
+    except ImportError:
+        raise RuntimeError(
+            "LangGraph is missing from the active project environment. Run `uv sync` and restart."
+        )
     db_path = Path(os.environ.get("CLINIC_DEMO_DB", project_root / "Data/demo.sqlite3"))
     port = int(os.environ.get("PORT", "8765"))
     host = os.environ.get("HOST", "127.0.0.1").strip()
-    stopped_pids = stop_existing_demo(port)
+    # Hugging Face provides an isolated process/container for each Space; no
+    # other local demo process can contend for its port, and lsof may be absent.
+    stopped_pids = [] if (HF_SPACE_MODE or HOSTED_DEMO_MODE) else stop_existing_demo(port)
     if stopped_pids:
         print(f"Stopped {len(stopped_pids)} previous demo server process(es) before binding port {port}.")
     settings = SMTPSettings.from_environment()

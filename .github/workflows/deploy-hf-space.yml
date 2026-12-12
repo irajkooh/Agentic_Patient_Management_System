@@ -1,0 +1,40 @@
+name: Deploy to Hugging Face Space
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the project
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          lfs: true
+
+      - name: Create a clean Hugging Face snapshot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout --orphan hf-deploy
+          rm -f Data/*.sqlite3 Data/*.sqlite3-*
+          find . -name .DS_Store -delete
+          rm -rf .github render.yaml
+          find . -type d -empty -delete
+          git add -A
+          git commit -m "Deploy agentic patient management system to Hugging Face"
+
+      - name: Push the project to Hugging Face
+        env:
+          HF_TOKEN: ${{ secrets.HF_TOKEN }}
+        run: |
+          if [ -z "$HF_TOKEN" ]; then
+            echo "::error::Add a Hugging Face write token as the GitHub repository secret HF_TOKEN."
+            exit 1
+          fi
+          git remote add hf "https://user:${HF_TOKEN}@huggingface.co/spaces/irajkoohi/Agentic_Patient_Management_System"
+          git push --force hf hf-deploy:main

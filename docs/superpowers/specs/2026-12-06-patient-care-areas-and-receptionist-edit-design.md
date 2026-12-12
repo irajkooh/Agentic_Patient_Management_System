@@ -25,3 +25,7 @@ Keep one patient profile while allowing several care areas to be selected for ap
 - Validate and authorize edits in the backend service; do not rely on UI hiding.
 - Keep appointment and history foreign keys attached to the same patient ID.
 - Use transaction-safe service methods, parameterized SQL, and temporary-database tests.
+
+## Current implementation note
+
+The active project now uses one LangGraph agent per workflow process (`availability`, `triage`, `clinician_visit`, `plan_followup`, and `checkout`), with shared helpers in `Helpers/` and report prompts in `prompts/`. The staff UI can show the LangGraph Mermaid workflow. Receptionist activity reports use a selected local date range; Triage and clinician reports are scoped to one visit. Reports are editable drafts saved to SQLite only after staff select Save report. This note describes the current implementation; the historical plan/spec above records earlier design context. Deployment remains a separate action requiring explicit authorization.

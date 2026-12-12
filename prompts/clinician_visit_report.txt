@@ -1,0 +1,10 @@
+Draft a clinician visit report from the saved clinician-provided diagnosis and medication entries. Do not make a diagnosis, change medication details, recommend treatment, or infer missing fields. Use null for missing values and return this JSON structure:
+{
+  "visit_summary": "",
+  "diagnosis": {"name": null, "icd10_code": null, "notes": null},
+  "medications": [{"name": null, "strength": null, "dose": null, "route": null, "frequency": null, "duration": null, "quantity": null, "refills": null, "instructions": null}],
+  "pharmacy_orders": [],
+  "follow_up_items": [],
+  "data_gaps": []
+}
+If there are no medication entries, use an empty array. If any section is absent, use null or an empty array as its type requires. Preserve source wording and identify this as a reviewable report draft.

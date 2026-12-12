@@ -1,0 +1,1 @@
+Summarize only the supplied follow-up and referral records. Do not recommend new care or infer clinical needs. Return JSON with keys: "plan_summary" (string), "items" (array of objects containing kind, summary, due_date), and "data_gaps" (array of strings). Use empty arrays for no recorded items.

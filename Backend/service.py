@@ -14,14 +14,19 @@ from .availability import ClinicSchedule
 
 
 DEMO_PASSWORD = "demo-only-change-me"
-_ROLES = {"admin", "receptionist", "clinician"}
+_ROLES = {"admin", "receptionist", "medical_assistant", "clinician"}
 SPECIALTIES = ("Primary Care", "Cardiology", "Dermatology", "Neurology", "Orthopedics")
 _DEMO_CLINICIANS = (
     ("demo_primary_care", "Jordan Demo", "Primary Care"),
+    ("demo_primary_care_2", "Sam Primary Care", "Primary Care"),
     ("demo_cardiology", "Casey Cardiology", "Cardiology"),
+    ("demo_cardiology_2", "Avery Cardiology", "Cardiology"),
     ("demo_dermatology", "Dana Dermatology", "Dermatology"),
+    ("demo_dermatology_2", "Morgan Dermatology", "Dermatology"),
     ("demo_neurology", "Noor Neurology", "Neurology"),
+    ("demo_neurology_2", "Cameron Neurology", "Neurology"),
     ("demo_orthopedics", "Alex Orthopedics", "Orthopedics"),
+    ("demo_orthopedics_2", "Taylor Orthopedics", "Orthopedics"),
 )
 _PASSWORD_ITERATIONS = 180_000
 
@@ -57,10 +62,11 @@ def _verify_password(password: str, encoded: str) -> bool:
 from .checkout import CheckoutOperations
 from .clinician_visit import ClinicianVisitOperations
 from .plan_followup import PlanFollowupOperations
-from .rooming import RoomingOperations
+from .triage import TriageOperations
+from .reporting import ReportOperations
 
 
-class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOperations, CheckoutOperations):
+class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations, PlanFollowupOperations, CheckoutOperations):
     """Owns persistence, access rules, and audit events for the demo."""
 
     def __init__(self, db_path: str | Path, schedule: ClinicSchedule | None = None):
@@ -87,12 +93,13 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
 
     def _initialize(self) -> None:
         with self._connect() as db:
+            db.execute("PRAGMA foreign_keys = OFF")
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS staff (
                     id INTEGER PRIMARY KEY,
                     username TEXT UNIQUE NOT NULL,
                     display_name TEXT NOT NULL,
-                    role TEXT NOT NULL CHECK (role IN ('admin', 'receptionist', 'clinician')),
+                    role TEXT NOT NULL CHECK (role IN ('admin', 'receptionist', 'medical_assistant', 'clinician')),
                     specialty TEXT,
                     password_hash TEXT NOT NULL,
                     active INTEGER NOT NULL DEFAULT 1
@@ -138,7 +145,7 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                     appointment_confirmed INTEGER NOT NULL CHECK (appointment_confirmed IN (0, 1)),
                     visit_reason TEXT NOT NULL,
                     systolic_bp REAL, diastolic_bp REAL, pulse REAL, temperature_c REAL,
-                    respiratory_rate REAL, oxygen_saturation REAL, weight_kg REAL,
+                    respiratory_rate REAL, oxygen_saturation REAL, weight_kg REAL, height_cm REAL,
                     recorded_by INTEGER NOT NULL REFERENCES staff(id),
                     recorded_at TEXT NOT NULL
                 );
@@ -148,8 +155,27 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                     clinician_id INTEGER NOT NULL REFERENCES staff(id),
                     history_reviewed INTEGER NOT NULL CHECK (history_reviewed IN (0, 1)),
                     assessment TEXT NOT NULL, note_text TEXT NOT NULL,
+                    diagnosis TEXT NOT NULL DEFAULT '', medication TEXT NOT NULL DEFAULT '',
+                    diagnosis_form TEXT, medications_form TEXT,
                     created_at TEXT NOT NULL, updated_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS medication_orders (
+                    id INTEGER PRIMARY KEY,
+                    appointment_id INTEGER NOT NULL REFERENCES appointments(id),
+                    patient_id INTEGER NOT NULL REFERENCES patients(id),
+                    clinician_id INTEGER NOT NULL REFERENCES staff(id),
+                    diagnosis TEXT NOT NULL DEFAULT '',
+                    medication TEXT NOT NULL,
+                    pharmacy_name TEXT NOT NULL,
+                    address_line1 TEXT NOT NULL,
+                    address_line2 TEXT NOT NULL DEFAULT '',
+                    city TEXT NOT NULL,
+                    state TEXT NOT NULL,
+                    postal_code TEXT NOT NULL,
+                    status TEXT NOT NULL DEFAULT 'saved_in_app',
+                    created_at TEXT NOT NULL
+                );
+
                 CREATE TABLE IF NOT EXISTS visit_plan_items (
                     id INTEGER PRIMARY KEY,
                     appointment_id INTEGER NOT NULL REFERENCES appointments(id),
@@ -195,6 +221,12 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                     email_normalized TEXT NOT NULL,
                     expires_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS patient_password_resets (
+                    patient_id INTEGER PRIMARY KEY REFERENCES patient_accounts(patient_id),
+                    token_hash TEXT UNIQUE NOT NULL,
+                    expires_at TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
                 CREATE TABLE IF NOT EXISTS confirmation_emails (
                     id INTEGER PRIMARY KEY,
                     appointment_id INTEGER UNIQUE NOT NULL REFERENCES appointments(id),
@@ -205,6 +237,19 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                         CHECK (status IN ('pending', 'sent', 'failed', 'not_configured')),
                     created_at TEXT NOT NULL,
                     sent_at TEXT
+                );
+                CREATE TABLE IF NOT EXISTS agent_reports (
+                    id INTEGER PRIMARY KEY,
+                    report_type TEXT NOT NULL,
+                    created_by INTEGER NOT NULL REFERENCES staff(id),
+                    appointment_id INTEGER REFERENCES appointments(id),
+                    period_start TEXT,
+                    period_end TEXT,
+                    scope_key TEXT NOT NULL,
+                    report_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE(created_by, report_type, scope_key)
                 );
             """)
             db.execute("BEGIN IMMEDIATE")
@@ -231,6 +276,42 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                               SELECT id,care_specialty,created_at FROM patients
                               WHERE care_specialty IS NOT NULL AND care_specialty<>''""")
                 db.execute("PRAGMA user_version=4")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 5:
+                db.execute("DROP TABLE IF EXISTS staff_migration")
+                db.execute("""CREATE TABLE staff_migration (
+                               id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL,
+                               display_name TEXT NOT NULL,
+                               role TEXT NOT NULL CHECK (role IN ('admin', 'receptionist', 'medical_assistant', 'clinician')),
+                               specialty TEXT, password_hash TEXT NOT NULL, active INTEGER NOT NULL DEFAULT 1
+                           )""")
+                db.execute("""INSERT INTO staff_migration(id,username,display_name,role,specialty,password_hash,active)
+                              SELECT id,username,display_name,role,specialty,password_hash,active FROM staff""")
+                db.execute("DROP TABLE staff")
+                db.execute("ALTER TABLE staff_migration RENAME TO staff")
+                db.execute("PRAGMA user_version=5")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 6:
+                visit_columns = {row[1] for row in db.execute("PRAGMA table_info(clinician_visits)")}
+                if "diagnosis" not in visit_columns:
+                    db.execute("ALTER TABLE clinician_visits ADD COLUMN diagnosis TEXT NOT NULL DEFAULT ''")
+                if "medication" not in visit_columns:
+                    db.execute("ALTER TABLE clinician_visits ADD COLUMN medication TEXT NOT NULL DEFAULT ''")
+                db.execute("PRAGMA user_version=6")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 7:
+                db.execute("PRAGMA user_version=7")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 8:
+                triage_columns = {row[1] for row in db.execute("PRAGMA table_info(rooming_records)")}
+                if "height_cm" not in triage_columns:
+                    db.execute("ALTER TABLE rooming_records ADD COLUMN height_cm REAL")
+                db.execute("PRAGMA user_version=8")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 9:
+                visit_columns = {row[1] for row in db.execute("PRAGMA table_info(clinician_visits)")}
+                if "diagnosis_form" not in visit_columns:
+                    db.execute("ALTER TABLE clinician_visits ADD COLUMN diagnosis_form TEXT")
+                if "medications_form" not in visit_columns:
+                    db.execute("ALTER TABLE clinician_visits ADD COLUMN medications_form TEXT")
+                db.execute("PRAGMA user_version=9")
+            if db.execute("PRAGMA user_version").fetchone()[0] < 10:
+                db.execute("PRAGMA user_version=10")
             if db.execute("SELECT COUNT(*) FROM staff").fetchone()[0] == 0:
                 users = [
                     ("morgan", "Morgan Example", "admin"),
@@ -242,42 +323,54 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                     [(username, name, role, "Primary Care" if role == "clinician" else None,
                       _hash_password(DEMO_PASSWORD)) for username, name, role in users],
                 )
-                db.execute(
-                    "INSERT INTO patients(first_name, last_name, date_of_birth, care_specialty, phone, email, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
-                    ("Taylor", "Test", "1990-01-02", "Primary Care", "555-0100", "taylor@example.test", _utc_now()),
-                )
-                clinician_id = db.execute("SELECT id FROM staff WHERE username='jordan'").fetchone()[0]
-                seed_day = date.today() + timedelta(days=1)
-                while seed_day.weekday() >= 5:
-                    seed_day += timedelta(days=1)
-                seed_time = datetime.combine(seed_day, self.schedule.opens_at).isoformat(timespec="minutes")
-                db.execute(
-                    "INSERT INTO appointments(patient_id, clinician_id, starts_at, reason, status, created_at) VALUES (1, ?, ?, ?, 'scheduled', ?)",
-                    (clinician_id, seed_time, "Demo visit", _utc_now()),
-                )
-                db.execute("INSERT OR IGNORE INTO patient_care_specialties(patient_id,specialty,created_at) VALUES (1,'Primary Care',?)",
-                           (_utc_now(),))
             self._seed_missing_demo_clinicians(db)
+            self._seed_missing_demo_staff(db)
+            if db.execute("PRAGMA foreign_key_check").fetchone():
+                raise RuntimeError("Database migration found broken foreign-key references.")
+            db.commit()
+            db.execute("PRAGMA foreign_keys = ON")
+
+    @staticmethod
+    def _seed_missing_demo_staff(db: sqlite3.Connection) -> None:
+        """Ensure the synthetic demo has a second receptionist and a medical assistant account."""
+        for role, candidates in (
+            ("receptionist", (("casey", "Casey Sample"), ("receptionist_2", "Jamie Receptionist"))),
+            ("medical_assistant", (("avery", "Avery Medical Assistant"), ("demo_medical_assistant_2", "Riley Medical Assistant"))),
+        ):
+            active_count = db.execute(
+                "SELECT COUNT(*) FROM staff WHERE role=? AND active=1", (role,)
+            ).fetchone()[0]
+            for base_username, display_name in candidates:
+                if active_count >= 2:
+                    break
+                if db.execute("SELECT 1 FROM staff WHERE username=?", (base_username,)).fetchone():
+                    continue
+                db.execute(
+                    "INSERT INTO staff(username,display_name,role,password_hash) VALUES (?,?,?,?)",
+                    (base_username, display_name, role, _hash_password(DEMO_PASSWORD)),
+                )
+                active_count += 1
 
     @staticmethod
     def _seed_missing_demo_clinicians(db: sqlite3.Connection) -> None:
-        """Ensure every demo care area has a bookable clinician without replacing staff."""
+        """Ensure every care area has at least two selectable demo clinicians."""
         for base_username, display_name, specialty in _DEMO_CLINICIANS:
-            active = db.execute(
-                "SELECT 1 FROM staff WHERE role='clinician' AND specialty=? AND active=1 LIMIT 1",
+            active_count = db.execute(
+                "SELECT COUNT(*) FROM staff WHERE role='clinician' AND specialty=? AND active=1",
                 (specialty,),
-            ).fetchone()
-            if active:
+            ).fetchone()[0]
+            if active_count >= 2:
                 continue
-
-            username = base_username
-            suffix = 2
-            while db.execute("SELECT 1 FROM staff WHERE username=?", (username,)).fetchone():
-                username = f"{base_username}{suffix}"
-                suffix += 1
+            if db.execute("SELECT 1 FROM staff WHERE username=?", (base_username,)).fetchone():
+                continue
+            if db.execute(
+                "SELECT 1 FROM staff WHERE role='clinician' AND specialty=? AND display_name=? AND active=1",
+                (specialty, display_name),
+            ).fetchone():
+                continue
             db.execute(
                 "INSERT INTO staff(username,display_name,role,specialty,password_hash) VALUES (?,?, 'clinician', ?, ?)",
-                (username, display_name, specialty, _hash_password(DEMO_PASSWORD)),
+                (base_username, display_name, specialty, _hash_password(DEMO_PASSWORD)),
             )
 
     def _merge_duplicate_patient_profiles(self, db: sqlite3.Connection) -> None:
@@ -585,6 +678,21 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
             self._audit(db, actor, "staff.listed", "staff")
         return [dict(row) for row in rows]
 
+    def reset_staff_password(
+        self, actor: dict[str, Any] | None, staff_id: int, new_password: str
+    ) -> dict[str, str]:
+        actor = self._actor(actor, "admin")
+        if not isinstance(new_password, str) or len(new_password) < 12:
+            raise ServiceError("Choose a temporary password with at least 12 characters.")
+        with self._connect() as db:
+            target = db.execute("SELECT id FROM staff WHERE id=? AND active=1", (staff_id,)).fetchone()
+            if not target:
+                raise ServiceError("Active staff account not found.", 404)
+            db.execute("UPDATE staff SET password_hash=? WHERE id=?", (_hash_password(new_password), staff_id))
+            db.execute("DELETE FROM sessions WHERE staff_id=?", (staff_id,))
+            self._audit(db, actor, "staff.password_reset", "staff", staff_id)
+        return {"message": "Temporary password set. Share it with the staff member privately."}
+
     def create_staff(self, actor: dict[str, Any] | None, values: dict[str, Any]) -> dict[str, Any]:
         actor = self._actor(actor, "admin")
         username = self._text(values, "username").lower()
@@ -828,6 +936,20 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
             result.append(item)
         return result
 
+    def list_appointment_activity(self, actor: dict[str, Any] | None, appointment_id: int) -> list[dict[str, Any]]:
+        actor = self._actor(actor, "admin", "receptionist")
+        with self._connect() as db:
+            if not db.execute("SELECT 1 FROM appointments WHERE id=?", (appointment_id,)).fetchone():
+                raise ServiceError("Appointment not found.", 404)
+            rows = db.execute(
+                """SELECT e.id, s.display_name AS actor, e.action, e.created_at
+                   FROM audit_events e JOIN staff s ON s.id=e.actor_id
+                   WHERE e.entity_type='appointment' AND e.entity_id=?
+                   ORDER BY e.id DESC LIMIT 100""",
+                (appointment_id,),
+            ).fetchall()
+        return [dict(row) for row in rows]
+
     def list_clinicians(self, actor: dict[str, Any] | None, specialty: str | None = None) -> list[dict[str, Any]]:
         actor = self._actor(actor, "receptionist", "patient")
         if actor["role"] == "patient":
@@ -845,14 +967,136 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
             rows = db.execute(query + " ORDER BY display_name", params).fetchall()
         return [dict(row) for row in rows]
 
-    def list_demo_clinician_logins(self) -> list[dict[str, str | None]]:
-        """Return safe public labels for the synthetic demo's clinician login choices."""
+    def list_demo_staff_logins(self) -> list[dict[str, Any]]:
+        """Return public labels and whether seeded sample passwords are still active."""
         with self._connect() as db:
             rows = db.execute(
-                """SELECT username, display_name, specialty FROM staff
-                   WHERE role='clinician' AND active=1 ORDER BY specialty, display_name"""
+                """SELECT username, display_name, role, specialty, password_hash FROM staff
+                   WHERE active=1 ORDER BY role, display_name"""
             ).fetchall()
+        return [
+            {
+                "username": row["username"], "display_name": row["display_name"],
+                "role": row["role"], "specialty": row["specialty"],
+                "uses_sample_password": _verify_password(DEMO_PASSWORD, row["password_hash"]),
+            }
+            for row in rows
+        ]
+
+    def list_triage_appointments(self, actor: dict[str, Any] | None) -> list[dict[str, Any]]:
+        actor = self._actor(actor, "medical_assistant")
+        with self._connect() as db:
+            rows = db.execute(
+                """SELECT a.id, a.patient_id, a.starts_at, a.reason, a.status,
+                          p.first_name, p.last_name, s.display_name AS clinician_name,
+                          CASE WHEN r.appointment_id IS NOT NULL THEN 1 ELSE 0 END AS has_rooming
+                   FROM appointments a
+                   JOIN patients p ON p.id=a.patient_id JOIN staff s ON s.id=a.clinician_id
+                   LEFT JOIN rooming_records r ON r.appointment_id=a.id
+                   LEFT JOIN clinician_visits v ON v.appointment_id=a.id
+                   LEFT JOIN visit_checkouts c ON c.appointment_id=a.id
+                   WHERE a.status IN ('scheduled', 'checked_in')
+                     AND v.appointment_id IS NULL AND c.appointment_id IS NULL
+                   ORDER BY a.starts_at"""
+            ).fetchall()
+            self._audit(db, actor, "triage.queue_viewed", "appointment")
         return [dict(row) for row in rows]
+
+    def change_staff_password(
+        self, actor: dict[str, Any] | None, current_password: str, new_password: str
+    ) -> dict[str, str]:
+        actor = self._actor(actor, "admin", "receptionist", "medical_assistant", "clinician")
+        self._validate_password_change(current_password, new_password)
+        with self._connect() as db:
+            row = db.execute("SELECT password_hash FROM staff WHERE id=? AND active=1", (actor["id"],)).fetchone()
+            if not row or not _verify_password(current_password, row["password_hash"]):
+                raise ServiceError("Current password is incorrect.", 403)
+            db.execute("UPDATE staff SET password_hash=? WHERE id=?", (_hash_password(new_password), actor["id"]))
+            self._audit(db, actor, "staff.password_changed", "staff", actor["id"])
+        return {"message": "Password updated."}
+
+    def request_patient_password_reset(self, email: str, email_delivery_enabled: bool) -> dict[str, str] | None:
+        normalized = email.strip().casefold() if isinstance(email, str) else ""
+        if not normalized or not email_delivery_enabled:
+            return None
+        now = datetime.now(timezone.utc)
+        with self._connect() as db:
+            account = db.execute(
+                "SELECT patient_id FROM patient_accounts WHERE email_normalized=? AND active=1", (normalized,)
+            ).fetchone()
+            if not account:
+                return None
+            patient_id = account["patient_id"]
+            prior = db.execute(
+                "SELECT created_at FROM patient_password_resets WHERE patient_id=?", (patient_id,)
+            ).fetchone()
+            if prior and datetime.fromisoformat(prior["created_at"]) > now - timedelta(minutes=1):
+                return None
+            code = secrets.token_urlsafe(32)
+            db.execute(
+                """INSERT INTO patient_password_resets(patient_id,token_hash,expires_at,created_at)
+                   VALUES (?,?,?,?) ON CONFLICT(patient_id) DO UPDATE SET
+                   token_hash=excluded.token_hash,expires_at=excluded.expires_at,created_at=excluded.created_at""",
+                (patient_id, hashlib.sha256(code.encode()).hexdigest(),
+                 (now + timedelta(minutes=30)).isoformat(timespec="seconds"), now.isoformat(timespec="seconds")),
+            )
+            return {"recipient": normalized, "code": code}
+
+    def revoke_patient_password_reset(self, code: str) -> None:
+        if not code:
+            return
+        with self._connect() as db:
+            db.execute("DELETE FROM patient_password_resets WHERE token_hash=?",
+                       (hashlib.sha256(code.encode()).hexdigest(),))
+
+    def complete_patient_password_reset(self, email: str, code: str, new_password: str) -> dict[str, str]:
+        normalized = email.strip().casefold() if isinstance(email, str) else ""
+        self._validate_password_change("", new_password)
+        if not normalized or not code:
+            raise ServiceError("The reset code is invalid or expired.", 400)
+        token_hash = hashlib.sha256(code.encode()).hexdigest()
+        now = datetime.now(timezone.utc)
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            reset = db.execute(
+                """SELECT r.patient_id,r.expires_at FROM patient_password_resets r
+                   JOIN patient_accounts a ON a.patient_id=r.patient_id
+                   WHERE r.token_hash=? AND a.email_normalized=? AND a.active=1""",
+                (token_hash, normalized),
+            ).fetchone()
+            if not reset or datetime.fromisoformat(reset["expires_at"]) <= now:
+                raise ServiceError("The reset code is invalid or expired.", 400)
+            patient_id = reset["patient_id"]
+            db.execute("UPDATE patient_accounts SET password_hash=? WHERE patient_id=?",
+                       (_hash_password(new_password), patient_id))
+            db.execute("DELETE FROM patient_password_resets WHERE patient_id=?", (patient_id,))
+            db.execute("DELETE FROM patient_sessions WHERE patient_id=?", (patient_id,))
+        return {"message": "Password reset. You can now sign in with your new password."}
+
+    def change_patient_password(
+        self, actor: dict[str, Any] | None, current_password: str, new_password: str
+    ) -> dict[str, str]:
+        actor = self._actor(actor, "patient")
+        self._validate_password_change(current_password, new_password)
+        with self._connect() as db:
+            row = db.execute(
+                "SELECT password_hash FROM patient_accounts WHERE patient_id=? AND active=1",
+                (actor["patient_id"],),
+            ).fetchone()
+            if not row or not _verify_password(current_password, row["password_hash"]):
+                raise ServiceError("Current password is incorrect.", 403)
+            db.execute(
+                "UPDATE patient_accounts SET password_hash=? WHERE patient_id=?",
+                (_hash_password(new_password), actor["patient_id"]),
+            )
+        return {"message": "Password updated."}
+
+    @staticmethod
+    def _validate_password_change(current_password: str, new_password: str) -> None:
+        if not isinstance(new_password, str) or len(new_password) < 12:
+            raise ServiceError("Choose a password with at least 12 characters.")
+        if new_password == current_password:
+            raise ServiceError("Choose a new password that differs from the current one.")
 
     def _slots_for_clinician(
         self, db: sqlite3.Connection, clinician_id: int, slot_date: date, now: datetime | None = None,
@@ -1128,7 +1372,7 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
                 raise ServiceError("Visit notes can only be added during an active checked-in visit.")
             if not db.execute("SELECT 1 FROM rooming_records WHERE appointment_id=?",
                               (appointment_id,)).fetchone():
-                raise ServiceError("Complete rooming before adding a visit note.")
+                raise ServiceError("Complete Triage before adding a visit note.")
             if not db.execute("SELECT 1 FROM clinician_visits WHERE appointment_id=?",
                               (appointment_id,)).fetchone():
                 raise ServiceError("Save the clinician visit before adding an additional note.")
@@ -1166,7 +1410,11 @@ class ClinicService(RoomingOperations, ClinicianVisitOperations, PlanFollowupOpe
             ).fetchall()
             encounter_rows = db.execute(
                 """SELECT v.appointment_id AS id, v.patient_id, v.appointment_id,
-                          'Assessment: ' || v.assessment || char(10) || char(10) || v.note_text AS text,
+                          CASE WHEN v.diagnosis<>'' OR v.medication<>'' THEN
+                               'Diagnosis: ' || v.diagnosis || char(10) || 'Medication: ' ||
+                               CASE WHEN v.medication='' THEN 'None recorded' ELSE v.medication END
+                               ELSE 'Assessment: ' || v.assessment || char(10) || char(10) ||
+                                    'Encounter note: ' || v.note_text END AS text,
                           v.updated_at AS created_at, s.display_name AS author, 'encounter' AS record_type
                    FROM clinician_visits v JOIN staff s ON s.id=v.clinician_id WHERE v.patient_id=?""",
                 (patient_id,),

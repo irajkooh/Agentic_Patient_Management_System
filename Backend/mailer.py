@@ -63,6 +63,17 @@ class SMTPMailer:
         )
         self._send_message(message)
 
+    def send_patient_password_reset(self, recipient: str, code: str) -> None:
+        message = EmailMessage()
+        message["From"] = self.settings.sender
+        message["To"] = recipient
+        message["Subject"] = "Patient portal password reset — Clinic Desk Demo"
+        message.set_content(
+            "Use this one-time code to reset your patient portal password: "
+            f"{code}\n\nThe code expires in 30 minutes. If you did not request this, ignore this message."
+        )
+        self._send_message(message)
+
     def _send_message(self, message: EmailMessage) -> None:
         if self.settings.starttls:
             with smtplib.SMTP(self.settings.host, self.settings.port, timeout=self.settings.timeout_seconds) as client:

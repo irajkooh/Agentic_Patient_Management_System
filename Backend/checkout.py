@@ -21,7 +21,7 @@ class CheckoutOperations:
                 raise ServiceError("Only checked-in visits can be checked out.")
             if not db.execute("SELECT 1 FROM rooming_records WHERE appointment_id=?",
                               (appointment_id,)).fetchone():
-                raise ServiceError("Complete rooming before checkout.")
+                raise ServiceError("Complete Triage before checkout.")
             if not db.execute("SELECT 1 FROM clinician_visits WHERE appointment_id=?",
                               (appointment_id,)).fetchone():
                 raise ServiceError("Complete the clinician visit before checkout.")

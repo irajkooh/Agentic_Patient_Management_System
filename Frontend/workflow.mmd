@@ -1,0 +1,23 @@
+---
+config:
+  flowchart:
+    curve: linear
+---
+graph TD;
+	__start__([<p>__start__</p>]):::first
+	availability(availability)
+	triage(triage)
+	clinician_visit(clinician_visit)
+	plan_followup(plan_followup)
+	checkout(checkout)
+	__end__([<p>__end__</p>]):::last
+	__start__ --> availability;
+	availability --> triage;
+	triage --> clinician_visit;
+	clinician_visit --> plan_followup;
+	plan_followup --> checkout;
+	checkout --> __end__;
+	classDef default fill:#eaf4f2,stroke:#16837b,color:#173b38,line-height:1.2
+	classDef first fill:#d9f2ec,stroke:#087e78,color:#173b38
+	classDef last fill:#d9f2ec,stroke:#087e78,color:#173b38
+	linkStyle default stroke:#64777c,stroke-width:1.5px

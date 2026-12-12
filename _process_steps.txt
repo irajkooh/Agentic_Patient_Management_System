@@ -130,7 +130,7 @@ LANGGRAPH REPORTS
 - Medical Assistants can request a Triage report for a visit with a saved Triage record.
 - Assigned clinicians can request a diagnosis and medication report for a saved clinician visit.
 - Reports are shown as readable, formatted sections with editable fields; the UI does not display JSON. Each report shows its creator and local date/time.
-- Click Save report to persist a draft. Saving again for the same author and scope updates that report. Saved reports are stored in SQLite and can be loaded or deleted by their creator.
+- Click Save report to persist a draft. Each newly generated report is saved as a separate record, even when its date range or visit matches another report. Loading a saved report and saving edits updates only that report. The list identifies reports by ID, creator, and date/time. Saved reports are stored in SQLite and can be loaded or deleted by their creator.
 - Each account can only list, load, edit, or delete its own reports across Receptionist, Triage, and Clinician report types. Report generation never edits appointments, Triage records, diagnosis, medication, or treatment records.
 - Report generation requires Ollama and the configured local model. If Ollama is unavailable, the app displays an error and does not substitute a fallback report.
 - Reports use local-date boundaries for receptionist date ranges and visit-specific scope for Triage and clinician reports.

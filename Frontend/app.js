@@ -1082,6 +1082,7 @@ const reportUi = {
 };
 const agentReportDrafts = {};
 const reportMetadata = {};
+const loadedSavedReportIds = {};
 function reportEscape(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 }
@@ -1232,13 +1233,30 @@ async function deleteSavedAgentReport(type) {
   const config = reportUi[type];
   const id = Number($(config.select).value);
   if (!Number.isInteger(id) || id < 1) return;
-  if (!window.confirm("Delete this saved report? This cannot be undone.")) return;
+  const dialog = $("#delete-report-dialog");
+  if (!dialog) return;
+  const confirmed = await new Promise((resolve) => {
+    dialog.addEventListener("close", () => resolve(dialog.returnValue === "delete"), { once: true });
+    dialog.showModal();
+  });
+  if (!confirmed) return;
   try {
     await api(`/api/reports/${id}`, { method: "DELETE" });
     await refreshSavedAgentReports(type);
     $(config.select).value = "";
-    $(config.delete).disabled = true;
-    $(config.status).textContent = "Saved report deleted. Any report draft currently displayed is still unsaved.";
+    updateReportSelectionButtons(type);
+    if (loadedSavedReportIds[type] === id) {
+      delete loadedSavedReportIds[type];
+      delete activeReportScopes[type];
+      delete reportMetadata[type];
+      agentReportDrafts[type] = null;
+      $(config.editor).value = "";
+      $(config.preview).innerHTML = '<p class="report-placeholder">Generate a report to begin.</p>';
+      $(config.save).disabled = true;
+      $(config.status).textContent = "Saved report deleted, and its loaded contents were cleared.";
+    } else {
+      $(config.status).textContent = "Saved report deleted.";
+    }
   } catch (error) {
     $(config.status).textContent = error.message;
   }
@@ -1247,12 +1265,13 @@ function clearAgentReportsForSession() {
   for (const [type, config] of Object.entries(reportUi)) {
     delete activeReportScopes[type];
     delete reportMetadata[type];
+    delete loadedSavedReportIds[type];
     agentReportDrafts[type] = null;
     savedAgentReports[type] = [];
     $(config.editor).value = "";
     $(config.preview).innerHTML = '<p class="report-placeholder">Generate a report to begin.</p>';
     $(config.select).replaceChildren(new Option("No saved reports", ""));
-    $(config.delete).disabled = true;
+    updateReportSelectionButtons(type);
     $(config.save).disabled = true;
     $(config.status).textContent = "";
   }
@@ -1287,6 +1306,12 @@ function reportScopeText(report) {
     ? `${report.period_start} – ${report.period_end}`
     : `Appointment ${report.appointment_id}`;
 }
+function updateReportSelectionButtons(type) {
+  const config = reportUi[type];
+  const hasSelection = Boolean($(config.select).value);
+  $(config.load).disabled = !hasSelection;
+  $(config.delete).disabled = !hasSelection;
+}
 async function refreshSavedAgentReports(type) {
   const config = reportUi[type];
   const select = $(config.select);
@@ -1295,11 +1320,10 @@ async function refreshSavedAgentReports(type) {
   savedAgentReports[type] = rows;
   select.replaceChildren(new Option(rows.length ? "Choose a saved report" : "No saved reports", ""));
   for (const report of rows) {
-    select.append(new Option(`${reportScopeText(report)} · ${report.created_by || "Unknown creator"} · ${reportDateTime(report.updated_at)}`, String(report.id)));
+    select.append(new Option(`Report #${report.id} · ${reportScopeText(report)} · ${report.created_by || "Unknown creator"} · ${reportDateTime(report.updated_at)}`, String(report.id)));
   }
   if (rows.some((row) => String(row.id) === previous)) select.value = previous;
-  $(config.load).disabled = !select.value;
-  $(config.delete).disabled = !select.value;
+  updateReportSelectionButtons(type);
 }
 function refreshReportAppointmentOptions(type, reportAppointments = appointments) {
   const selector = type === "triage" ? "#triage-report-appointment" : "#clinician-report-appointment";
@@ -1325,6 +1349,7 @@ async function generateAgentReport(type) {
       method: "POST", body: JSON.stringify({ report_type: type, ...scope }),
     });
     activeReportScopes[type] = scope;
+    delete loadedSavedReportIds[type];
     $(config.editor).value = JSON.stringify(result.report, null, 2);
     reportMetadata[type] = result.metadata || { created_by: currentUser?.display_name, generated_at: new Date().toISOString() };
     renderAgentReport(type, result.report, reportMetadata[type]);
@@ -1345,18 +1370,23 @@ async function saveAgentReport(type) {
   const scope = activeReportScopes[type];
   try {
     const saved = await api("/api/reports/save", {
-      method: "POST", body: JSON.stringify({ report_type: type, ...scope, report }),
+      method: "POST", body: JSON.stringify({
+        report_type: type,
+        ...scope,
+        ...(loadedSavedReportIds[type] ? { report_id: loadedSavedReportIds[type] } : {}),
+        report,
+      }),
     });
     reportMetadata[type] = { created_by: saved.created_by, created_at: saved.created_at, updated_at: saved.updated_at };
     renderAgentReport(type, report, reportMetadata[type]);
     activeReportScopes[type] = type === "receptionist_activity"
       ? { period_start: saved.period_start, period_end: saved.period_end }
       : { appointment_id: saved.appointment_id };
-    status.textContent = "Report saved. Saving again updates this report for the same visit or date range.";
+    status.textContent = `Report #${saved.id} saved. Save again updates this report; generate a new draft to create another report.`;
     await refreshSavedAgentReports(type);
     $(config.select).value = String(saved.id);
-    $(config.load).disabled = !$(config.select).value;
-    $(config.delete).disabled = false;
+    loadedSavedReportIds[type] = saved.id;
+    updateReportSelectionButtons(type);
     updateAgentReportSaveButton(type);
   } catch (error) { status.textContent = error.message; }
 }
@@ -1369,6 +1399,8 @@ function loadSavedAgentReport(type) {
       : "No saved reports yet. Generate a report and save it before loading.";
     return;
   }
+  updateReportSelectionButtons(type);
+  loadedSavedReportIds[type] = selected.id;
   $(config.editor).value = JSON.stringify(selected.report, null, 2);
   reportMetadata[type] = { created_by: selected.created_by, created_at: selected.created_at, updated_at: selected.updated_at };
   renderAgentReport(type, selected.report, reportMetadata[type]);
@@ -1402,15 +1434,24 @@ $("#load-activity-report").addEventListener("click", () => loadSavedAgentReport(
 $("#load-triage-report").addEventListener("click", () => loadSavedAgentReport("triage"));
 $("#load-clinician-report").addEventListener("click", () => loadSavedAgentReport("clinician_visit"));
 for (const selector of ["#activity-period-start", "#activity-period-end"]) {
-  $(selector).addEventListener("change", () => { delete activeReportScopes.receptionist_activity; updateAgentReportSaveButton("receptionist_activity"); });
-}
-$("#triage-report-appointment").addEventListener("change", () => { delete activeReportScopes.triage; updateAgentReportSaveButton("triage"); });
-$("#clinician-report-appointment").addEventListener("change", () => { delete activeReportScopes.clinician_visit; updateAgentReportSaveButton("clinician_visit"); });
-for (const [type, config] of Object.entries(reportUi)) {
-  $(config.select).addEventListener("change", () => {
-    $(config.load).disabled = !$(config.select).value;
-    $(config.delete).disabled = !$(config.select).value;
+  $(selector).addEventListener("change", () => {
+    delete activeReportScopes.receptionist_activity;
+    delete loadedSavedReportIds.receptionist_activity;
+    updateAgentReportSaveButton("receptionist_activity");
   });
+}
+$("#triage-report-appointment").addEventListener("change", () => {
+  delete activeReportScopes.triage;
+  delete loadedSavedReportIds.triage;
+  updateAgentReportSaveButton("triage");
+});
+$("#clinician-report-appointment").addEventListener("change", () => {
+  delete activeReportScopes.clinician_visit;
+  delete loadedSavedReportIds.clinician_visit;
+  updateAgentReportSaveButton("clinician_visit");
+});
+for (const [type, config] of Object.entries(reportUi)) {
+  $(config.select).addEventListener("change", () => updateReportSelectionButtons(type));
   $(config.preview).addEventListener("input", (event) => {
     const field = event.target.closest("[data-report-path]");
     if (field) reportFieldChanged(type, field);
@@ -1425,7 +1466,6 @@ for (const [type, config] of Object.entries(reportUi)) {
     const add = event.target.closest("[data-report-add]");
     if (add) addReportEntry(type, JSON.parse(add.dataset.reportAdd), JSON.parse(add.dataset.reportAddItem));
   });
-  $(config.select).addEventListener("change", () => { $(config.delete).disabled = !$(config.select).value; });
   $(config.delete).addEventListener("click", () => deleteSavedAgentReport(type));
 }
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import secrets
 from datetime import date, datetime, time, timedelta, timezone
 from typing import Any
 
@@ -257,24 +258,43 @@ class ReportOperations:
             raise ServiceError("Keep the report under 20,000 characters.")
         _, scope = self._report_context(actor, report_type, values)
         now = _utc_now()
+        try:
+            report_id = int(values["report_id"]) if values.get("report_id") is not None else None
+        except (TypeError, ValueError):
+            raise ServiceError("Choose a valid saved report to update.")
         with self._connect() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute(
-                """INSERT INTO agent_reports(report_type, created_by, appointment_id,
-                       period_start, period_end, scope_key, report_json, created_at, updated_at)
-                   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-                   ON CONFLICT(created_by, report_type, scope_key) DO UPDATE SET
-                       appointment_id=excluded.appointment_id, period_start=excluded.period_start,
-                       period_end=excluded.period_end, report_json=excluded.report_json,
-                       updated_at=excluded.updated_at""",
-                (report_type, actor["id"], scope["appointment_id"], scope["period_start"],
-                 scope["period_end"], scope["scope_key"], encoded, now, now),
-            )
+            if report_id is not None:
+                existing = db.execute(
+                    """SELECT id FROM agent_reports
+                       WHERE id=? AND created_by=? AND report_type=?""",
+                    (report_id, actor["id"], report_type),
+                ).fetchone()
+                if not existing:
+                    raise ServiceError("Saved report not found.", 404)
+                db.execute(
+                    """UPDATE agent_reports SET appointment_id=?, period_start=?, period_end=?,
+                           report_json=?, updated_at=? WHERE id=? AND created_by=?""",
+                    (scope["appointment_id"], scope["period_start"], scope["period_end"],
+                     encoded, now, report_id, actor["id"]),
+                )
+            else:
+                # Every new draft is a separate report, even when its date range
+                # or visit matches another report by this creator.
+                unique_scope = f"{scope['scope_key']}:{secrets.token_hex(12)}"
+                cursor = db.execute(
+                    """INSERT INTO agent_reports(report_type, created_by, appointment_id,
+                           period_start, period_end, scope_key, report_json, created_at, updated_at)
+                       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                    (report_type, actor["id"], scope["appointment_id"], scope["period_start"],
+                     scope["period_end"], unique_scope, encoded, now, now),
+                )
+                report_id = cursor.lastrowid
             saved = db.execute(
                 """SELECT id, report_type, appointment_id, period_start, period_end,
                           report_json, created_at, updated_at FROM agent_reports
-                   WHERE created_by=? AND report_type=? AND scope_key=?""",
-                (actor["id"], report_type, scope["scope_key"]),
+                   WHERE id=? AND created_by=?""",
+                (report_id, actor["id"]),
             ).fetchone()
             self._audit(db, actor, "agent_report.saved", "agent_report", saved["id"])
         result = dict(saved)

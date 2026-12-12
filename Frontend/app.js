@@ -1888,7 +1888,21 @@ $("#visit-form").addEventListener("submit", async (event) => {
   try {
     await api("/api/appointments/" + values.appointment_id + "/visit", { method: "POST", body: JSON.stringify(values) });
     clinicianVisitSaved = true;
-    $("#visit-save-status").textContent = "Clinician visit saved. Complete the pharmacy address below to send medication orders.";
+    let reportOptionsRefreshed = true;
+    try {
+      const reportAppointments = await api("/api/reports/appointments?report_type=clinician_visit");
+      refreshReportAppointmentOptions("clinician_visit", reportAppointments);
+      const reportSelect = $("#clinician-report-appointment");
+      if (reportAppointments.some((item) => String(item.id) === String(values.appointment_id))) {
+        reportSelect.value = String(values.appointment_id);
+        reportSelect.dispatchEvent(new Event("change"));
+      }
+    } catch {
+      reportOptionsRefreshed = false;
+    }
+    $("#visit-save-status").textContent = reportOptionsRefreshed
+      ? "Clinician visit saved. It is selected in the report list; generate a report when ready."
+      : "Clinician visit saved, but the report list could not refresh. Reload the workspace to update it.";
     showNotice("Clinician visit saved. Pharmacy orders are available below the save button.");
   } catch (error) {
     $("#visit-save-status").textContent = error.message;

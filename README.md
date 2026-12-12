@@ -3,6 +3,7 @@ title: Agentic Patient Management System
 sdk: gradio
 app_file: app.py
 hardware: zero-a10g
+python_version: "3.12"
 ---
 
 # Agentic Patient Management System

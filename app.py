@@ -250,7 +250,7 @@ async def proxy_health(request: Request) -> Response:
     return await _proxy_to_clinic(request)
 
 
-@demo.api_route("/api/{api_path:path}", methods=["GET", "POST", "OPTIONS"])
+@demo.api_route("/api/{api_path:path}", methods=["GET", "POST", "DELETE", "OPTIONS"])
 async def proxy_clinic_api(request: Request, api_path: str) -> Response:
     return await _proxy_to_clinic(request)
 

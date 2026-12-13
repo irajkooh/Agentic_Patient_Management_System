@@ -172,6 +172,8 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                     self._json(200, ai_features.client.status())
                 elif path == "/api/patient/appointments":
                     self._json(200, service.list_patient_appointments(actor))
+                elif path == "/api/patient/visits":
+                    self._json(200, service.list_patient_visit_summaries(actor))
                 elif path == "/api/patient/clinicians":
                     query = parse_qs(parsed.query)
                     self._json(200, service.list_clinicians(actor, query.get("specialty", [None])[0]))
@@ -284,24 +286,8 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                     ))
                     return
                 if path == "/api/patient/signup":
-                    result = service.begin_patient_signup(values, email_delivery_enabled=mailer is not None)
-                    if result["action"] == "verification_sent":
-                        try:
-                            mailer.send_portal_verification(result["recipient"], result["code"])
-                        except Exception:
-                            service.revoke_patient_link_code(result["code"])
-                    self._json(202, {"message": "Request received. If an account was created, sign in with this email and password. If you already have a clinic profile, check your email for a verification code. If no code arrives, contact clinic staff."})
-                    return
-                if path == "/api/patient/signup/complete":
-                    actor = service.complete_patient_link(
-                        str(values.get("email", "")), str(values.get("code", "")),
-                        str(values.get("password", "")), str(values.get("care_specialty", "")),
-                    )
-                    patient_token = service.create_patient_session(actor)
-                    self._json(200, {"user": actor}, [
-                        ("Set-Cookie", _session_cookie(PATIENT_SESSION_COOKIE, patient_token, 28800)),
-                        ("Set-Cookie", _session_cookie(SESSION_COOKIE, "", 0)),
-                    ])
+                    service.begin_patient_signup(values)
+                    self._json(202, {"message": "Account setup processed. If your details matched a clinic profile, sign in with your new password. Otherwise, make sure your first name, last name, date of birth, and email exactly match the profile, or contact clinic staff."})
                     return
                 if path == "/api/patient/login":
                     actor = service.authenticate_patient(str(values.get("email", "")), str(values.get("password", "")))
@@ -411,6 +397,7 @@ def make_server(service: ClinicService, host: str = "127.0.0.1", port: int = 876
                             result = service.save_clinician_visit(
                                 actor, appointment_id, values.get("history_reviewed"),
                                 values.get("diagnosis"), values.get("medications"),
+                                values.get("test_results"),
                             )
                         elif action == "medication-orders":
                             result = service.create_medication_order(actor, appointment_id, values)

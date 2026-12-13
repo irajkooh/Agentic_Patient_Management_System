@@ -52,17 +52,6 @@ class SMTPMailer:
 
         self._send_message(message)
 
-    def send_portal_verification(self, recipient: str, code: str) -> None:
-        message = EmailMessage()
-        message["From"] = self.settings.sender
-        message["To"] = recipient
-        message["Subject"] = "Patient portal access verification — Clinic Desk Demo"
-        message.set_content(
-            "Use this one-time verification code to connect your patient portal account: "
-            f"{code}\n\nThe code expires in 15 minutes. If you did not request this, ignore this message."
-        )
-        self._send_message(message)
-
     def send_patient_password_reset(self, recipient: str, code: str) -> None:
         message = EmailMessage()
         message["From"] = self.settings.sender

@@ -3,6 +3,9 @@
 - This is a local demonstration with synthetic data only. Never enter, commit, or test with real patient data.
 - Keep the frontend, HTTP/API layer, and service/data layer separate. The browser must use the documented JSON API; do not import backend implementation into frontend code.
 - Enforce role authorization in the service layer, not only by hiding UI controls.
+- Patient portal responses may show only the signed-in patient's own diagnosis name and ICD-10 code, medication directions, pharmacy address, and clinician-entered test results. Never expose clinician encounter notes, Triage measurements, or another patient's records through patient APIs.
+- Automatically link patient self-signup to a receptionist-created profile only when first name, last name, date of birth, and email all match one unique profile (names are case-folded and whitespace-normalized; email is case-insensitive). Never link on a partial match or when multiple profiles match. Create a new patient profile only when there are no possible matches. Do not expose match details to unauthenticated users.
+- Require all structured medication fields except `instructions`; instructions may be null. Keep the clinician Close window action dependent on a saved visit and complete pharmacy details, and prevent closing while named medication orders remain unsaved.
 - Bind the demo server to loopback by default. Allow local-network binding only through an explicit HOST=0.0.0.0 opt-in for trusted Wi-Fi testing; do not add public-internet access, router port forwarding, or external database setup to this demo. Keep deployment manual and do not publish without explicit authorization. Keep the UI warning that local-network HTTP is unencrypted and use synthetic data only.
 - Do not log request bodies, passwords, session tokens, or patient details.
 - Use parameterized SQL. Keep password hashes and hashed session tokens; never store plaintext passwords or session tokens.
@@ -14,6 +17,7 @@
 - Keep each workflow's validation in its corresponding backend module so it applies to every API request.
 - LangGraph process agents and report generation are explicitly required. Use the local Ollama client only; do not add hosted model providers or autonomous writes to appointments or clinical records.
 - Availability must be computed by the backend and revalidated in the same write transaction that creates or reschedules an appointment.
+- Gray out weekends, observed U.S. federal holidays, and configured clinic closure dates in appointment calendars. Keep the slot selector disabled and explain the closure on unavailable dates; enforce closure rules on the server too.
 - Keep clinic hours and appointment length configurable; use the clinic's configured local time consistently.
 - Send confirmation messages only through the mailer interface. Keep SMTP settings in process environment or a secret manager; never store credentials in the database or source.
 - Confirmation emails must remain minimal and must not contain visit reasons, clinical notes, or other clinical details.

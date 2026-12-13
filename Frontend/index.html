@@ -58,11 +58,10 @@
             <label for="patient-login-password">Password</label><input id="patient-login-password" name="password" type="password" autocomplete="current-password" required>
             <button class="button button-primary button-wide" type="submit">Patient sign in <span aria-hidden="true">→</span></button>
             <button id="show-patient-signup" class="button button-quiet button-wide" type="button">Create a patient account</button>
-            <button id="show-patient-verification" class="button button-quiet button-wide" type="button">Enter an email verification code</button>
             <button id="show-patient-reset" class="button button-quiet button-wide" type="button">Forgot my password</button>
           </form>
           <form id="patient-signup-form" hidden>
-            <p class="helper">Choose the area of care you want to book. This records your request, not a diagnosis.</p>
+            <p class="helper">Choose the area of care you want to book. This records your request, not a diagnosis. If reception already created your profile, enter the same first name, last name, date of birth, and email to link your account automatically.</p>
             <label for="portal-first-name">First name</label><input id="portal-first-name" name="first_name" required>
             <label for="portal-last-name">Last name</label><input id="portal-last-name" name="last_name" required>
             <label for="portal-dob">Date of birth</label><input id="portal-dob" name="date_of_birth" type="date" required>
@@ -72,15 +71,6 @@
             <label for="portal-password">Password (12+ characters)</label><input id="portal-password" name="password" type="password" minlength="12" autocomplete="new-password" required>
             <button class="button button-primary button-wide" type="submit">Register patient account</button>
             <button id="show-patient-login-from-signup" class="button button-quiet button-wide" type="button">Back to patient sign in</button>
-          </form>
-          <form id="patient-verification-form" hidden>
-            <p class="helper">If an existing clinic profile matches, enter the one-time code sent to its email address. New profiles can sign in directly; if no email arrives, contact clinic staff.</p>
-            <label for="portal-link-email">Email</label><input id="portal-link-email" name="email" type="email" required>
-            <label for="portal-link-code">Email verification code</label><input id="portal-link-code" name="code" autocomplete="one-time-code" required>
-            <label for="portal-link-specialty">Area of care</label><select id="portal-link-specialty" name="care_specialty" required></select>
-            <label for="portal-link-password">Create password (12+ characters)</label><input id="portal-link-password" name="password" type="password" minlength="12" autocomplete="new-password" required>
-            <button class="button button-primary button-wide" type="submit">Verify and connect account</button>
-            <button id="show-patient-login-from-verification" class="button button-quiet button-wide" type="button">Back to patient sign in</button>
           </form>
           <form id="patient-reset-request-form" hidden>
             <p class="helper">Enter the email on your patient portal account. If the account exists and clinic email is enabled, a one-time reset code will be sent.</p>
@@ -273,7 +263,7 @@
             </div>
           </section>
           <section class="workflow-vitals" aria-labelledby="medication-title">
-            <div class="panel-heading"><div><h3 id="medication-title">Medication (optional)</h3><p class="helper">Complete every field before saving or adding another medication. Leave this form blank if none is prescribed.</p></div>
+            <div class="panel-heading"><div><h3 id="medication-title">Medication (optional)</h3><p class="helper">Complete the medication fields before saving or adding another medication. Instructions may be left blank. Leave this form blank if none is prescribed.</p></div>
               <button id="add-medication-entry" class="button button-quiet" type="button">Add medication</button></div>
             <div id="medication-entries" class="medication-entries"></div>
           </section>
@@ -289,9 +279,25 @@
                 <div><label>Duration<input data-field="duration" maxlength="100" autocomplete="off" placeholder="e.g., 7 days"></label></div>
                 <div><label>Quantity<input data-field="quantity" maxlength="50" autocomplete="off"></label></div>
                 <div><label>Refills<input data-field="refills" maxlength="20" autocomplete="off"></label></div>
-                <div class="form-grid-wide"><label>Instructions<input data-field="instructions" maxlength="1000" autocomplete="off"></label></div>
+                <div class="form-grid-wide"><label>Instructions (optional)<input data-field="instructions" maxlength="1000" autocomplete="off"></label></div>
               </div>
               <div class="medication-entry-actions"><button class="button button-quiet" data-remove-medication type="button">Remove</button></div>
+            </fieldset>
+          </template>
+          <section class="workflow-vitals" aria-labelledby="test-results-title">
+            <div class="panel-heading"><div><h3 id="test-results-title">Test results (optional)</h3><p class="helper">Enter results you want the patient to see in their portal. Test name and result are required for each entry.</p></div>
+              <button id="add-test-result" class="button button-quiet" type="button">Add test result</button></div>
+            <div id="test-result-entries" class="medication-entries"></div>
+          </section>
+          <template id="test-result-entry-template">
+            <fieldset class="medication-entry test-result-entry">
+              <legend>Test result</legend>
+              <div class="form-grid">
+                <div><label>Test name<input data-field="test_name" maxlength="300" autocomplete="off"></label></div>
+                <div><label>Result date<input data-field="result_date" type="date"></label></div>
+                <div class="form-grid-wide"><label>Result<textarea data-field="result" rows="3" maxlength="5000"></textarea></label></div>
+              </div>
+              <div class="medication-entry-actions"><button class="button button-quiet" data-remove-test-result type="button">Remove</button></div>
             </fieldset>
           </template>
           <p id="visit-legacy-note" class="helper" hidden></p>
@@ -314,6 +320,8 @@
             <p class="helper">Send saves each medication entry with a name to this app. It does not transmit an electronic prescription.</p>
             <button id="send-medication-order" class="button button-primary" type="button" disabled>Send</button>
             <h4>Medication orders saved for this visit</h4><ul id="visit-medication-orders" class="plan-items"></ul>
+            <p class="helper">Save the clinician visit, complete the pharmacy address, and send any medication orders before closing.</p>
+            <button id="close-clinician-visit" class="button button-quiet" type="button" disabled>Close window</button>
           </section>
         </form>
       </dialog>
@@ -411,6 +419,11 @@
           <button class="button button-primary" type="submit">Book selected time <span aria-hidden="true">→</span></button>
         </form>
         <section class="panel table-panel"><div class="panel-heading"><div><p class="eyebrow">MY SCHEDULE</p><h3>Your appointments</h3></div><span class="count" id="patient-appointment-count"></span></div><div class="table-scroll"><table><thead><tr><th>Date &amp; time</th><th>Doctor</th><th>Specialty</th><th>Status</th><th>Follow-up instructions</th></tr></thead><tbody id="patient-appointments"></tbody></table></div></section>
+        <section class="panel table-panel patient-visit-summaries" aria-labelledby="patient-visit-summary-title">
+          <div class="panel-heading"><div><p class="eyebrow">YOUR VISIT RECORDS</p><h3 id="patient-visit-summary-title">Diagnosis, medication, pharmacy, and test results</h3></div><span class="count" id="patient-visit-count"></span></div>
+          <p class="helper">Information saved by your clinician for your visits appears here.</p>
+          <div id="patient-visit-summaries" class="patient-visit-list"><p class="helper">No clinician visit records are available yet.</p></div>
+        </section>
         <section id="patient-chat-panel" class="panel form-panel" aria-labelledby="patient-chat-title">
           <div class="panel-heading"><div><p class="eyebrow">OLLAMA PATIENT ASSISTANT</p><h3 id="patient-chat-title">Appointment and portal help</h3></div><button id="patient-chat-status" class="button button-quiet" type="button" aria-live="polite">Checking Ollama…</button></div>
           <p class="helper">Ask about booking and using this portal. Do not enter your name, health details, or other private information. This assistant cannot provide medical advice. Replies use only the current question and approved portal FAQs.</p>

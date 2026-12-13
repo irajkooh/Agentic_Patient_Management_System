@@ -7,3 +7,9 @@ For iPhone access on the same trusted Wi-Fi, use this instead:
 HOST=0.0.0.0 python -m Backend.server
 
 The local LangGraph agents use Ollama from LLMs/ollama_ai.py. Start Ollama with the configured model for report generation. Reports remain editable drafts until you click Save report.
+
+The default local database has no patients or appointments. Add fictional patient records through the app. After a clinician saves a visit, the patient can sign in to see their own diagnosis, medications, pharmacy address, and any recorded test results. Appointment calendars gray out weekends, observed U.S. federal holidays, and configured clinic closures.
+
+Medication Instructions can be left blank. Close window is enabled after the visit is saved and required pharmacy fields are complete; click Send for any pending medication orders before closing.
+
+If reception created the patient profile first, the patient creates a portal account with the same first name, last name, date of birth, and email. An exact match to one unique profile links the new account automatically. Partial or ambiguous matches are not linked; check the profile details or contact clinic staff.

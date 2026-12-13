@@ -27,7 +27,7 @@
 - A logged-in patient requests another patient's ID: test that the service ignores/rejects it and only books for the session owner (Task 3).
 - A patient tries another specialty's clinician or a clinician becomes inactive after loading the UI: test backend rejection (Task 3).
 - Existing database has no specialty/account columns: test migration and default clinician specialty without losing rows (Task 1).
-- Signup matches an existing profile but SMTP is unavailable or verification is invalid/expired: test no account link and no duplicate profile (Task 2).
+- Signup has an ambiguous or partial profile match: verify no account link and no duplicate profile (Task 2).
 - Patient endpoints are called with staff, unauthenticated, or another patient's session: test correct role denial and no profile disclosure (Tasks 2–3).
 
 ---
@@ -64,10 +64,10 @@
 **Interfaces:**
 - Patient accounts and patient sessions use separate tables and tokens from staff accounts/sessions.
 - Add patient sign-up start/complete, patient login/logout, patient session identity, and patient self-profile endpoints.
-- Signup that may match a staff-created patient must verify control of the existing record's email before linking. Verification codes/tokens are stored hashed, expire, and are single use. If SMTP is unavailable or verification is invalid, do not link or create a duplicate; return a non-enumerating response.
+- Signup links to an existing receptionist-created patient only when first name, last name, date of birth, and email all match one unique profile. Never link a partial or ambiguous match; keep responses non-enumerating.
 - A new unmatched patient and portal account are created atomically.
 
-- [x] Add failing tests for password hashing, patient session expiry/logout, own-profile-only access, email verification linking, SMTP-unavailable behavior, invalid/expired verification, and generic duplicate responses.
+- [x] Verify password hashing, patient session expiry/logout, own-profile-only access, exact four-field profile linking, rejection of partial and ambiguous matches, and generic signup responses.
 - [x] Run focused tests and confirm they fail on current behavior.
 - [x] Implement patient account storage, session lifecycle, and secure verification through the existing mailer interface.
 - [x] Add same-origin HTTP routes and explicit authorization for patient-only endpoints.
@@ -115,4 +115,4 @@
 
 ## Current implementation note
 
-The active project now uses one LangGraph agent per workflow process (`availability`, `triage`, `clinician_visit`, `plan_followup`, and `checkout`), with shared helpers in `Helpers/` and report prompts in `prompts/`. The staff UI can show the LangGraph Mermaid workflow. Receptionist activity reports use a selected local date range; Triage and clinician reports are scoped to one visit. Reports are editable drafts saved to SQLite only after staff select Save report. This note describes the current implementation; the historical plan/spec above records earlier design context. Deployment remains a separate action requiring explicit authorization.
+The current project uses one LangGraph agent per workflow process (`availability`, `triage`, `clinician_visit`, `plan_followup`, and `checkout`), with shared helpers in `Helpers/` and prompts in `prompts/`. Patient visit summaries show only the signed-in patient's diagnosis name and ICD-10 code, medication directions, pharmacy address, and clinician-entered test results; encounter notes and Triage measurements remain private. A receptionist-created profile links to a patient login automatically when first name, last name, date of birth, and email match one unique profile; partial or ambiguous matches are not linked. Medication Instructions are optional; the other medication fields are required when a medication is entered. The clinician's Close window button activates after saving the visit and completing required pharmacy fields; any entered medication orders must be sent before the window closes. The default database contains no patient, appointment, or visit rows; staff accounts are retained, and the seeded Primary Care clinician `jordan` is named Jordan Ellis. Booking calendars gray out weekends, observed U.S. federal holidays, and clinic closure dates, and the slot selector stays disabled for closed dates. This note describes current behavior; the plan/spec above preserves historical design context. Deployment still requires explicit authorization.

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import hmac
+import json
 import secrets
 import sqlite3
 from contextlib import contextmanager
@@ -17,7 +18,7 @@ DEMO_PASSWORD = "demo-only-change-me"
 _ROLES = {"admin", "receptionist", "medical_assistant", "clinician"}
 SPECIALTIES = ("Primary Care", "Cardiology", "Dermatology", "Neurology", "Orthopedics")
 _DEMO_CLINICIANS = (
-    ("demo_primary_care", "Jordan Demo", "Primary Care"),
+    ("demo_primary_care", "Jordan Ellis", "Primary Care"),
     ("demo_primary_care_2", "Sam Primary Care", "Primary Care"),
     ("demo_cardiology", "Casey Cardiology", "Cardiology"),
     ("demo_cardiology_2", "Avery Cardiology", "Cardiology"),
@@ -175,6 +176,17 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                     status TEXT NOT NULL DEFAULT 'saved_in_app',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS visit_test_results (
+                    id INTEGER PRIMARY KEY,
+                    appointment_id INTEGER NOT NULL REFERENCES appointments(id),
+                    patient_id INTEGER NOT NULL REFERENCES patients(id),
+                    clinician_id INTEGER NOT NULL REFERENCES staff(id),
+                    test_name TEXT NOT NULL,
+                    result TEXT NOT NULL,
+                    result_date TEXT,
+                    notes TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
 
                 CREATE TABLE IF NOT EXISTS visit_plan_items (
                     id INTEGER PRIMARY KEY,
@@ -215,12 +227,6 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                     patient_id INTEGER NOT NULL REFERENCES patient_accounts(patient_id),
                     expires_at TEXT NOT NULL
                 );
-                CREATE TABLE IF NOT EXISTS patient_link_verifications (
-                    token_hash TEXT PRIMARY KEY,
-                    patient_id INTEGER NOT NULL REFERENCES patients(id),
-                    email_normalized TEXT NOT NULL,
-                    expires_at TEXT NOT NULL
-                );
                 CREATE TABLE IF NOT EXISTS patient_password_resets (
                     patient_id INTEGER PRIMARY KEY REFERENCES patient_accounts(patient_id),
                     token_hash TEXT UNIQUE NOT NULL,
@@ -252,6 +258,8 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                     UNIQUE(created_by, report_type, scope_key)
                 );
             """)
+            # One-time portal-link codes are no longer used; discard any pending legacy tokens.
+            db.execute("DROP TABLE IF EXISTS patient_link_verifications")
             db.execute("BEGIN IMMEDIATE")
             staff_columns = {row[1] for row in db.execute("PRAGMA table_info(staff)")}
             if "specialty" not in staff_columns:
@@ -316,7 +324,7 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                 users = [
                     ("morgan", "Morgan Example", "admin"),
                     ("riley", "Riley Sample", "receptionist"),
-                    ("jordan", "Jordan Demo", "clinician"),
+                    ("jordan", "Jordan Ellis", "clinician"),
                 ]
                 db.executemany(
                     "INSERT INTO staff(username, display_name, role, specialty, password_hash) VALUES (?, ?, ?, ?, ?)",
@@ -408,7 +416,7 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                 duplicate = next(row for row in group if row["id"] == duplicate_id)
                 db.execute("UPDATE appointments SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
                 db.execute("UPDATE visit_notes SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
-                db.execute("UPDATE patient_link_verifications SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
+                db.execute("UPDATE visit_test_results SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
                 db.execute("UPDATE patient_sessions SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
                 db.execute("UPDATE patient_accounts SET patient_id=? WHERE patient_id=?", (keeper_id, duplicate_id))
                 db.execute("""INSERT OR IGNORE INTO patient_care_specialties(patient_id,specialty,created_at)
@@ -484,7 +492,7 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
             with self._connect() as db:
                 db.execute("DELETE FROM sessions WHERE token_hash=?", (hashlib.sha256(token.encode()).hexdigest(),))
 
-    def begin_patient_signup(self, values: dict[str, Any], email_delivery_enabled: bool) -> dict[str, str]:
+    def begin_patient_signup(self, values: dict[str, Any]) -> dict[str, str]:
         first = self._text(values, "first_name")
         last = self._text(values, "last_name")
         dob = self._text(values, "date_of_birth")
@@ -517,20 +525,21 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                 and row["email"].strip().casefold() == email_key
             )]
             if matches:
-                if len(exact) != 1 or not email_delivery_enabled:
+                if len(matches) != 1 or len(exact) != 1:
                     return {"action": "contact_staff"}
                 patient_id = exact[0]["id"]
                 account = db.execute("SELECT 1 FROM patient_accounts WHERE patient_id=?", (patient_id,)).fetchone()
                 if account:
                     return {"action": "contact_staff"}
-                code = secrets.token_urlsafe(24)
-                db.execute("DELETE FROM patient_link_verifications WHERE patient_id=?", (patient_id,))
-                expires = (datetime.now(timezone.utc) + timedelta(minutes=15)).isoformat(timespec="seconds")
-                db.execute(
-                    "INSERT INTO patient_link_verifications(token_hash, patient_id, email_normalized, expires_at) VALUES (?, ?, ?, ?)",
-                    (hashlib.sha256(code.encode()).hexdigest(), patient_id, email_key, expires),
-                )
-                return {"action": "verification_sent", "recipient": email, "code": code}
+                try:
+                    db.execute(
+                        "INSERT INTO patient_accounts(patient_id, email_normalized, password_hash, created_at) VALUES (?, ?, ?, ?)",
+                        (patient_id, email_key, _hash_password(password), _utc_now()),
+                    )
+                except sqlite3.IntegrityError:
+                    return {"action": "contact_staff"}
+                self._add_patient_care_area(db, patient_id, specialty)
+                return {"action": "account_linked"}
 
             cursor = db.execute(
                 """INSERT INTO patients(first_name, last_name, date_of_birth, care_specialty, phone, email, created_at)
@@ -544,45 +553,6 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                 (patient_id, email_key, _hash_password(password), _utc_now()),
             )
         return {"action": "account_created"}
-
-    def complete_patient_link(self, email: str, code: str, password: str, specialty: str) -> dict[str, Any]:
-        email_key = email.strip().casefold()
-        if len(password) < 12 or specialty not in SPECIALTIES:
-            raise ServiceError("Use a password of at least 12 characters and choose a valid area of care.")
-        token_hash = hashlib.sha256(code.encode()).hexdigest()
-        with self._connect() as db:
-            db.execute("BEGIN IMMEDIATE")
-            verification = db.execute(
-                """SELECT v.patient_id, v.email_normalized, p.first_name, p.last_name
-                   FROM patient_link_verifications v JOIN patients p ON p.id=v.patient_id
-                   WHERE v.token_hash=? AND v.expires_at>?""", (token_hash, _utc_now()),
-            ).fetchone()
-            if not verification or verification["email_normalized"] != email_key:
-                raise ServiceError("The verification code is invalid or expired.", 400)
-            try:
-                db.execute(
-                    "INSERT INTO patient_accounts(patient_id, email_normalized, password_hash, created_at) VALUES (?, ?, ?, ?)",
-                    (verification["patient_id"], email_key, _hash_password(password), _utc_now()),
-                )
-            except sqlite3.IntegrityError as exc:
-                raise ServiceError("The verification code is invalid or expired.", 400) from exc
-            db.execute("UPDATE patients SET care_specialty=? WHERE id=?", (specialty, verification["patient_id"]))
-            self._add_patient_care_area(db, verification["patient_id"], specialty)
-            db.execute("DELETE FROM patient_link_verifications WHERE patient_id=?", (verification["patient_id"],))
-            row = db.execute(
-                "SELECT id, first_name, last_name, email, care_specialty FROM patients WHERE id=?",
-                (verification["patient_id"],),
-            ).fetchone()
-            care_specialties = self._patient_care_areas(db, row["id"], row["care_specialty"])
-        return {"id": row["id"], "patient_id": row["id"], "email": email_key,
-                "display_name": row["first_name"] + " " + row["last_name"],
-                "care_specialty": row["care_specialty"], "care_specialties": care_specialties, "role": "patient"}
-
-    def revoke_patient_link_code(self, code: str) -> None:
-        if code:
-            with self._connect() as db:
-                db.execute("DELETE FROM patient_link_verifications WHERE token_hash=?",
-                           (hashlib.sha256(code.encode()).hexdigest(),))
 
     def authenticate_patient(self, email: str, password: str) -> dict[str, Any] | None:
         with self._connect() as db:
@@ -670,6 +640,71 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                    WHERE a.patient_id=? ORDER BY a.starts_at""", (actor["patient_id"],),
             ).fetchall()
         return [dict(row) for row in rows]
+
+    def list_patient_visit_summaries(self, actor: dict[str, Any] | None) -> list[dict[str, Any]]:
+        """Return the signed-in patient's own clinician-approved portal results only."""
+        actor = self._actor(actor, "patient")
+        with self._connect() as db:
+            visits = db.execute(
+                """SELECT v.appointment_id, v.diagnosis, v.medication, v.diagnosis_form,
+                          v.medications_form, v.updated_at, a.starts_at,
+                          s.display_name AS clinician_name, s.specialty
+                   FROM clinician_visits v
+                   JOIN appointments a ON a.id=v.appointment_id
+                   JOIN staff s ON s.id=v.clinician_id
+                   WHERE v.patient_id=? AND a.patient_id=?
+                   ORDER BY a.starts_at DESC""",
+                (actor["patient_id"], actor["patient_id"]),
+            ).fetchall()
+            output = []
+            for visit in visits:
+                diagnosis = None
+                medications = []
+                try:
+                    diagnosis = json.loads(visit["diagnosis_form"] or "null")
+                except (TypeError, json.JSONDecodeError):
+                    pass
+                try:
+                    medications = json.loads(visit["medications_form"] or "[]")
+                except (TypeError, json.JSONDecodeError):
+                    pass
+                if isinstance(diagnosis, dict):
+                    diagnosis = {"name": diagnosis.get("name"),
+                                 "icd10_code": diagnosis.get("icd10_code")}
+                else:
+                    legacy_diagnosis = (visit["diagnosis"] or "").split("\n", 1)[0]
+                    name, separator, code = legacy_diagnosis.partition(" · ICD-10 ")
+                    diagnosis = {"name": name or None,
+                                 "icd10_code": code if separator else None}
+                if not isinstance(medications, list):
+                    medications = []
+                medications = [
+                    {field: entry.get(field) for field in
+                     ("name", "strength", "dose", "route", "frequency", "duration", "quantity", "refills", "instructions")}
+                    for entry in medications if isinstance(entry, dict)
+                ]
+                orders = db.execute(
+                    """SELECT medication, pharmacy_name, address_line1, address_line2,
+                              city, state, postal_code, created_at
+                       FROM medication_orders WHERE appointment_id=? AND patient_id=?
+                       ORDER BY id""",
+                    (visit["appointment_id"], actor["patient_id"]),
+                ).fetchall()
+                tests = db.execute(
+                    """SELECT test_name, result, result_date, created_at
+                       FROM visit_test_results WHERE appointment_id=? AND patient_id=?
+                       ORDER BY result_date DESC, id DESC""",
+                    (visit["appointment_id"], actor["patient_id"]),
+                ).fetchall()
+                output.append({
+                    "appointment_id": visit["appointment_id"], "starts_at": visit["starts_at"],
+                    "clinician_name": visit["clinician_name"], "specialty": visit["specialty"],
+                    "updated_at": visit["updated_at"], "diagnosis": diagnosis,
+                    "medications": medications,
+                    "pharmacy_orders": [dict(row) for row in orders],
+                    "test_results": [dict(row) for row in tests],
+                })
+        return output
 
     def list_staff(self, actor: dict[str, Any] | None) -> list[dict[str, Any]]:
         actor = self._actor(actor, "admin")
@@ -896,8 +931,6 @@ class ClinicService(ReportOperations, TriageOperations, ClinicianVisitOperations
                 if account:
                     db.execute("UPDATE patient_accounts SET email_normalized=? WHERE patient_id=?",
                                (email.strip().casefold(), patient_id))
-                    db.execute("DELETE FROM patient_link_verifications WHERE patient_id=? AND email_normalized<>?",
-                               (patient_id, email.strip().casefold()))
             except sqlite3.IntegrityError as exc:
                 raise ServiceError("These details match another patient. Correct the information before saving.", 409) from exc
             db.execute("DELETE FROM patient_care_specialties WHERE patient_id=?", (patient_id,))

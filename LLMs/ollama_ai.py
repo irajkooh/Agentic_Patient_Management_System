@@ -78,8 +78,8 @@ class OllamaFeatures:
         ("Why can’t I see an available appointment time?", "Try another date or a different clinician in the same area of care. Available times can change while other bookings are made. If no times work, contact clinic staff."),
         ("How do I reschedule my appointment?", "Contact reception to request a different time. Staff can check open slots and confirm the new appointment time with you."),
         ("Can I cancel an appointment in the portal?", "The patient portal does not currently provide appointment cancellation. Contact reception for help with a cancellation."),
-        ("How do I create a patient portal account?", "Choose Create a patient account on the sign-in screen and complete the requested fields. If you already have a clinic profile, use the email verification option to connect it."),
-        ("What if I did not receive my verification code?", "Check your email inbox and spam folder. If the code does not arrive, contact clinic staff for help."),
+        ("How do I create a patient portal account?", "Choose Create a patient account and enter your first name, last name, date of birth, email, area of care, and a password. If reception already created your profile, use the same first name, last name, date of birth, and email so the portal can link your account automatically."),
+        ("What if I cannot create my patient portal account?", "Check that your first name, last name, date of birth, and email exactly match the information on your clinic profile. If the details still do not match or you already have an account, contact clinic staff or use Forgot my password."),
         ("Where can I see my appointment and follow-up instructions?", "After signing in, see your appointments in My Schedule. Follow-up instructions appear there after the clinic completes checkout. Contact the clinic if information is missing."),
         ("Can this chat answer a medical question or an emergency?", "No. This chat only helps with appointment and portal information. For medical advice, contact your care team. If you may be having an emergency, contact your local emergency service now."),
     )

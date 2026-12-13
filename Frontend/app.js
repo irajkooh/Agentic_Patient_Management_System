@@ -22,7 +22,7 @@ const patientFaqQuestions = [
   "How do I reschedule my appointment?",
   "Can I cancel an appointment in the portal?",
   "How do I create a patient portal account?",
-  "What if I did not receive my verification code?",
+  "What if I cannot create my patient portal account?",
   "Where can I see my appointment and follow-up instructions?",
   "Can this chat answer a medical question or an emergency?",
 ];
@@ -326,7 +326,6 @@ function fillSpecialtySelect(select, placeholder = "Choose an area of care", val
 async function loadSpecialties() {
   specialties = await api("/api/specialties");
   fillSpecialtySelect($("#portal-specialty"));
-  fillSpecialtySelect($("#portal-link-specialty"));
   fillSpecialtySelect($("#patient-care-specialty"));
   fillSpecialtySelect($("#appointment-care-specialty"));
   fillSpecialtySelect($("#patient-booking-specialty"));
@@ -530,6 +529,15 @@ async function updateSlots(clinician, date, select, note, endpoint, buildUrl = n
     ? "Checking this appointment's clinician schedule…"
     : "Checking the selected doctor's schedule…";
   try {
+    const calendar = await getBookingCalendar(Number(date.slice(0, 4)));
+    if ((calendar.closed_dates || []).includes(date)) {
+      const holiday = (calendar.holidays || {})[date];
+      select.replaceChildren(new Option(holiday ? "Closed — " + holiday : "Clinic closed", ""));
+      note.textContent = holiday
+        ? holiday + " · the clinic is closed and no appointment times are available."
+        : "The clinic is closed on this date. Choose an open date to see appointment times.";
+      return;
+    }
     const url = buildUrl
       ? buildUrl(date)
       : endpoint + "?clinician_username=" + encodeURIComponent(clinician) +
@@ -574,10 +582,11 @@ async function showPatientHistory(patient) {
 }
 function renderPatients() {
   const patientRows = patients.map((p) => {
+    const actions = [actionButton("Edit", "button button-small button-quiet", () => openPatientEditor(p))];
     const row = toRow([
       p.first_name + " " + p.last_name, p.date_of_birth,
       (p.care_specialties || [p.care_specialty]).join(", "), p.phone, p.email,
-    ], [actionButton("Edit", "button button-small button-quiet", () => openPatientEditor(p))]);
+    ], actions);
     row.cells[1].dataset.sortValue = p.date_of_birth;
     return row;
   });
@@ -714,11 +723,28 @@ function openTriageDialog(appointment) {
 }
 const diagnosisFieldIds = { name: "#visit-diagnosis-name", icd10_code: "#visit-diagnosis-code", notes: "#visit-diagnosis-notes" };
 const medicationFieldNames = ["name", "strength", "dose", "route", "frequency", "duration", "quantity", "refills", "instructions"];
+const medicationRequiredFieldNames = medicationFieldNames.filter((field) => field !== "instructions");
 function readMedicationEntry(row) {
   return Object.fromEntries(medicationFieldNames.map((field) => {
     const value = row.querySelector(`[data-field="${field}"]`).value.trim();
     return [field, value || null];
   }));
+}
+function medicationEntryComplete(entry) {
+  return medicationRequiredFieldNames.every((field) => Boolean(entry[field]));
+}
+function medicationOrderSummary(entry) {
+  const summary = entry.name || "Medication details";
+  const metadata = [];
+  if (entry.strength) metadata.push(entry.strength);
+  if (entry.dose) metadata.push("Dose " + entry.dose);
+  if (entry.route) metadata.push(entry.route);
+  if (entry.frequency) metadata.push(entry.frequency);
+  if (entry.duration) metadata.push("for " + entry.duration);
+  if (entry.quantity) metadata.push("Qty " + entry.quantity);
+  if (entry.refills) metadata.push("Refills " + entry.refills);
+  if (entry.instructions) metadata.push(entry.instructions);
+  return summary + (metadata.length ? " · " + metadata.join(" · ") : "");
 }
 function addMedicationEntry(values = {}) {
   $("#medication-entries").querySelector(".medication-empty")?.remove();
@@ -733,6 +759,27 @@ function setMedicationEntries(values) {
   container.replaceChildren();
   if (Array.isArray(values) && values.length) values.forEach((entry) => addMedicationEntry(entry));
   else addMedicationEntry();
+}
+function readTestResultEntry(row) {
+  return Object.fromEntries(["test_name", "result", "result_date"].map((field) => {
+    const value = row.querySelector(`[data-field="${field}"]`).value.trim();
+    return [field, value || null];
+  }));
+}
+function addTestResultEntry(values = {}) {
+  const row = $("#test-result-entry-template").content.firstElementChild.cloneNode(true);
+  for (const field of ["test_name", "result", "result_date"]) {
+    row.querySelector(`[data-field="${field}"]`).value = values[field] ?? "";
+  }
+  $("#test-result-entries").append(row);
+  refreshMedicationOrderButtons();
+  return row;
+}
+function setTestResultEntries(values) {
+  const container = $("#test-result-entries");
+  container.replaceChildren();
+  if (Array.isArray(values) && values.length) values.forEach((entry) => addTestResultEntry(entry));
+  else addTestResultEntry();
 }
 function parseStoredJson(value, fallback) {
   if (!value) return fallback;
@@ -752,10 +799,13 @@ async function openVisitDialog(appointment) {
   clinicianVisitSaved = false;
   $("#visit-save-status").textContent = "Complete the diagnosis and any medication details, then save the visit before entering pharmacy information.";
   setMedicationEntries([]);
+  setTestResultEntries([]);
   Object.values(diagnosisFieldIds).forEach((selector) => { $(selector).value = ""; });
   const visitInputs = [$("#visit-history-reviewed"), ...Object.values(diagnosisFieldIds),
     ...$("#medication-entries").querySelectorAll("input"), $("#add-medication-entry"),
-    $("#send-medication-order"),
+    ...$("#test-result-entries").querySelectorAll("input, textarea"), $("#add-test-result"),
+    $("#pharmacy-name"), $("#pharmacy-address1"), $("#pharmacy-address2"), $("#pharmacy-city"),
+    $("#pharmacy-state"), $("#pharmacy-zip"), $("#send-medication-order"), $("#close-clinician-visit"),
     form.querySelector('[type="submit"]')];
   visitInputs.forEach((input) => { input.disabled = true; });
   $("#visit-history-patient").textContent = "Loading patient history…";
@@ -806,10 +856,29 @@ async function openVisitDialog(appointment) {
       $("#visit-legacy-note").textContent = oldNote
         ? "Previously saved encounter note (kept for history): " + oldNote : "";
     }
-    renderHistoryList("#visit-medication-orders", history.medication_orders || [],
+    const existingMedicationOrders = history.medication_orders || [];
+    renderHistoryList("#visit-medication-orders", existingMedicationOrders,
       (order) => dateLabel(order.created_at) + " · " + order.medication + " · " +
         order.pharmacy_name + ", " + order.city + ", " + order.state + " " + order.postal_code,
       "No medication orders saved for this visit.");
+    if (existingMedicationOrders.length) {
+      const pharmacy = existingMedicationOrders[0];
+      $("#pharmacy-name").value = pharmacy.pharmacy_name || "";
+      $("#pharmacy-address1").value = pharmacy.address_line1 || "";
+      $("#pharmacy-address2").value = pharmacy.address_line2 || "";
+      $("#pharmacy-city").value = pharmacy.city || "";
+      $("#pharmacy-state").value = pharmacy.state || "";
+      $("#pharmacy-zip").value = pharmacy.postal_code || "";
+      const unmatchedOrders = existingMedicationOrders.map((order) => order.medication);
+      for (const row of $("#medication-entries").querySelectorAll(".medication-entry")) {
+        const matchIndex = unmatchedOrders.indexOf(medicationOrderSummary(readMedicationEntry(row)));
+        if (matchIndex !== -1) {
+          row.dataset.orderSaved = "true";
+          unmatchedOrders.splice(matchIndex, 1);
+        }
+      }
+    }
+    setTestResultEntries(history.test_results || []);
     $("#visit-save-status").textContent = clinicianVisitSaved
       ? "This clinician visit is saved. Save any edits before sending medication orders."
       : "Save the clinician visit before sending medication orders.";
@@ -1031,6 +1100,75 @@ async function refreshPatientWorkspace() {
   });
   enableTableFiltersAndSorting($("#patient-appointments"), patientRows,
     $("#patient-appointment-count"), "visits");
+  renderPatientVisitSummaries(await api("/api/patient/visits"));
+}
+function appendPatientSummarySection(card, title, lines, emptyText = "") {
+  const section = document.createElement("section");
+  section.className = "patient-visit-section";
+  const heading = document.createElement("h4");
+  heading.textContent = title;
+  section.append(heading);
+  if (!lines.length && emptyText) {
+    const empty = document.createElement("p");
+    empty.className = "helper";
+    empty.textContent = emptyText;
+    section.append(empty);
+  } else {
+    const list = document.createElement("ul");
+    for (const line of lines) {
+      const item = document.createElement("li");
+      item.textContent = line;
+      list.append(item);
+    }
+    section.append(list);
+  }
+  card.append(section);
+}
+function dateOnlyLabel(value) {
+  if (!value) return "";
+  const parts = value.split("-").map(Number);
+  if (parts.length !== 3 || parts.some(Number.isNaN)) return value;
+  return new Date(parts[0], parts[1] - 1, parts[2], 12).toLocaleDateString([], { dateStyle: "medium" });
+}
+function renderPatientVisitSummaries(visits) {
+  const container = $("#patient-visit-summaries");
+  container.replaceChildren();
+  $("#patient-visit-count").textContent = visits.length ? String(visits.length) : "";
+  if (!visits.length) {
+    const empty = document.createElement("p");
+    empty.className = "helper";
+    empty.textContent = "No clinician visit records are available yet.";
+    container.append(empty);
+    return;
+  }
+  for (const visit of visits) {
+    const card = document.createElement("article");
+    card.className = "patient-visit-card";
+    const heading = document.createElement("h3");
+    heading.textContent = dateLabel(visit.starts_at) + " · " + (visit.clinician_name || "Clinician") + " · " + (visit.specialty || "");
+    card.append(heading);
+    const diagnosis = visit.diagnosis && typeof visit.diagnosis === "object" ? visit.diagnosis : {};
+    const diagnosisLines = [];
+    if (diagnosis.name) diagnosisLines.push(String(diagnosis.name));
+    if (diagnosis.icd10_code) diagnosisLines.push("ICD-10: " + diagnosis.icd10_code);
+    appendPatientSummarySection(card, "Diagnosis", diagnosisLines, "No diagnosis recorded.");
+    const medicationLines = (Array.isArray(visit.medications) ? visit.medications : [])
+      .filter((entry) => entry && typeof entry === "object" && entry.name)
+      .map((entry) => {
+        const details = ["strength", "dose", "route", "frequency", "duration", "quantity", "refills", "instructions"]
+          .filter((key) => entry[key]).map((key) => key.replaceAll("_", " ") + ": " + entry[key]);
+        return String(entry.name) + (details.length ? " — " + details.join(" · ") : "");
+      });
+    appendPatientSummarySection(card, "Medications", medicationLines, "No medications recorded.");
+    const pharmacyLines = (Array.isArray(visit.pharmacy_orders) ? visit.pharmacy_orders : []).map((order) =>
+      [order.pharmacy_name, order.address_line1, order.address_line2, order.city,
+        [order.state, order.postal_code].filter(Boolean).join(" ")].filter(Boolean).join(", "));
+    appendPatientSummarySection(card, "Pharmacy", pharmacyLines, "No pharmacy details recorded.");
+    const testLines = (Array.isArray(visit.test_results) ? visit.test_results : []).map((test) =>
+      String(test.test_name || "Test") + (test.result_date ? " · " + dateOnlyLabel(test.result_date) : "") + " — " + String(test.result || ""));
+    appendPatientSummarySection(card, "Test results", testLines, "No test results recorded for this visit.");
+    container.append(card);
+  }
 }
 function roleLabel(role) {
   return ({
@@ -1642,7 +1780,6 @@ $("#patient-login-form").addEventListener("submit", async (event) => {
 $("#show-patient-reset").addEventListener("click", () => {
   $("#patient-login-form").hidden = true;
   $("#patient-signup-form").hidden = true;
-  $("#patient-verification-form").hidden = true;
   $("#patient-reset-request-form").hidden = false;
   $("#patient-reset-complete-form").hidden = true;
   $("#patient-reset-request-email").value = $("#patient-login-email").value;
@@ -1694,22 +1831,11 @@ $("#patient-reset-complete-form").addEventListener("submit", async (event) => {
 $("#show-patient-signup").addEventListener("click", () => {
   $("#patient-login-form").hidden = true;
   $("#patient-signup-form").hidden = false;
-  $("#patient-verification-form").hidden = true;
   $("#patient-signup-help").hidden = true;
 });
 $("#show-patient-login-from-signup").addEventListener("click", () => {
   $("#patient-login-form").hidden = false;
   $("#patient-signup-form").hidden = true;
-});
-$("#show-patient-verification").addEventListener("click", () => {
-  $("#patient-login-form").hidden = true;
-  $("#patient-signup-form").hidden = true;
-  $("#patient-verification-form").hidden = false;
-});
-$("#show-patient-login-from-verification").addEventListener("click", () => {
-  $("#patient-login-form").hidden = false;
-  $("#patient-signup-form").hidden = true;
-  $("#patient-verification-form").hidden = true;
 });
 $("#patient-signup-form").addEventListener("submit", async (event) => {
   event.preventDefault();
@@ -1724,15 +1850,19 @@ $("#patient-signup-form").addEventListener("submit", async (event) => {
   showNotice("");
   try {
     const result = await api("/api/patient/signup", { method: "POST", body: JSON.stringify(values) });
-    help.textContent = result.message;
     $("#patient-login-email").value = values.email;
-    $("#patient-login-password").value = "";
-    $("#patient-login-form").hidden = false;
+    $("#patient-login-password").value = values.password;
     $("#patient-signup-form").hidden = true;
-    $("#patient-verification-form").hidden = false;
-    $("#portal-link-email").value = values.email;
-    $("#portal-link-specialty").value = values.care_specialty;
-    $("#patient-verification-form").hidden = true;
+    try {
+      const login = await api("/api/patient/login", {
+        method: "POST", body: JSON.stringify({ email: values.email, password: values.password }),
+      });
+      help.textContent = "Your patient portal account is ready.";
+      enterWorkspace(login.user);
+    } catch {
+      help.textContent = result.message + " If you already have a portal account, use Forgot my password if needed.";
+      $("#patient-login-form").hidden = false;
+    }
   } catch (error) {
     help.textContent = error.message;
     showNotice(error.message, true);
@@ -1740,14 +1870,6 @@ $("#patient-signup-form").addEventListener("submit", async (event) => {
     submitButton.disabled = false;
     submitButton.textContent = "Register patient account";
   }
-});
-$("#patient-verification-form").addEventListener("submit", async (event) => {
-  event.preventDefault();
-  const values = Object.fromEntries(new FormData(event.currentTarget));
-  try {
-    const result = await api("/api/patient/signup/complete", { method: "POST", body: JSON.stringify(values) });
-    enterWorkspace(result.user);
-  } catch (error) { showNotice(error.message, true); }
 });
 async function loadLoginOptions() {
   const status = $("#login-options-status");
@@ -1820,7 +1942,6 @@ $("#logout").addEventListener("click", async () => {
   $("#patient-login-form").reset();
   $("#patient-login-form").hidden = false;
   $("#patient-signup-form").hidden = true;
-  $("#patient-verification-form").hidden = true;
   $("#patient-signup-help").hidden = true;
   showNotice("You have signed out.");
 });
@@ -1933,6 +2054,9 @@ $("#visit-form").addEventListener("submit", async (event) => {
   values.medications = [...$("#medication-entries").querySelectorAll(".medication-entry")]
     .map(readMedicationEntry)
     .filter((entry) => Object.values(entry).some((value) => value !== null && value !== ""));
+  values.test_results = [...$("#test-result-entries").querySelectorAll(".test-result-entry")]
+    .map(readTestResultEntry)
+    .filter((entry) => Object.values(entry).some((value) => value !== null && value !== ""));
   const saveButton = $("#save-clinician-visit");
   saveButton.disabled = true;
   $("#visit-save-status").textContent = "Saving clinician visit…";
@@ -1970,14 +2094,21 @@ function refreshMedicationOrderButtons() {
   const entries = rows.map(readMedicationEntry);
   const hasDiagnosis = Boolean(diagnosisTemplateValue().name);
   const medicationsComplete = entries.every((entry) =>
-    !Object.values(entry).some(Boolean) || Object.values(entry).every((value) => value !== null));
+    !Object.values(entry).some(Boolean) || medicationEntryComplete(entry));
+  const testRows = [...$("#test-result-entries").querySelectorAll(".test-result-entry")];
+  const testEntries = testRows.map(readTestResultEntry);
+  const testResultsComplete = testEntries.every((entry) =>
+    !Object.values(entry).some(Boolean) || Boolean(entry.test_name && entry.result));
   const saveButton = $("#save-clinician-visit");
-  saveButton.disabled = Boolean(loadingHistory || !$("#visit-history-reviewed").checked || !hasDiagnosis || !medicationsComplete);
+  saveButton.disabled = Boolean(loadingHistory || !$("#visit-history-reviewed").checked || !hasDiagnosis || !medicationsComplete || !testResultsComplete);
   const unsentMedications = rows.filter((row) => readMedicationEntry(row).name && row.dataset.orderSaved !== "true");
   $("#send-medication-order").disabled = Boolean(loadingHistory || !clinicianVisitSaved || saveButton.disabled || !pharmacyComplete || !unsentMedications.length);
+  $("#close-clinician-visit").disabled = Boolean(loadingHistory || !clinicianVisitSaved || saveButton.disabled || !pharmacyComplete);
   const allEntriesComplete = rows.length > 0 && rows.every((row) =>
-    Object.values(readMedicationEntry(row)).every((value) => value !== null));
+    medicationEntryComplete(readMedicationEntry(row)));
   $("#add-medication-entry").disabled = Boolean(loadingHistory || rows.length >= 20 || !allEntriesComplete);
+  $("#add-test-result").disabled = Boolean(loadingHistory || testRows.length >= 20 ||
+    testEntries.some((entry) => Object.values(entry).some(Boolean) && !(entry.test_name && entry.result)));
 }
 $("#add-medication-entry").addEventListener("click", () => {
   const rows = [...$("#medication-entries").querySelectorAll(".medication-entry")];
@@ -1985,8 +2116,16 @@ $("#add-medication-entry").addEventListener("click", () => {
     showNotice("A visit can include up to 20 medication entries.", true);
     return;
   }
-  if (!rows.length || !rows.every((row) => Object.values(readMedicationEntry(row)).every((value) => value !== null))) return;
+  if (!rows.length || !rows.every((row) => medicationEntryComplete(readMedicationEntry(row)))) return;
   addMedicationEntry();
+});
+$("#add-test-result").addEventListener("click", () => {
+  const rows = [...$("#test-result-entries").querySelectorAll(".test-result-entry")];
+  if (rows.length >= 20 || rows.some((row) => {
+    const entry = readTestResultEntry(row);
+    return Object.values(entry).some(Boolean) && !(entry.test_name && entry.result);
+  })) return;
+  addTestResultEntry();
 });
 function markClinicianVisitChanged(row = null) {
   if (row) delete row.dataset.orderSaved;
@@ -2002,6 +2141,15 @@ $("#medication-entries").addEventListener("input", (event) =>
   markClinicianVisitChanged(event.target.closest(".medication-entry")));
 $("#medication-entries").addEventListener("change", (event) =>
   markClinicianVisitChanged(event.target.closest(".medication-entry")));
+$("#test-result-entries").addEventListener("input", () => markClinicianVisitChanged());
+$("#test-result-entries").addEventListener("change", () => markClinicianVisitChanged());
+$("#test-result-entries").addEventListener("click", (event) => {
+  const removeButton = event.target.closest("[data-remove-test-result]");
+  if (!removeButton) return;
+  removeButton.closest(".test-result-entry").remove();
+  if (!$("#test-result-entries").querySelector(".test-result-entry")) setTestResultEntries([]);
+  markClinicianVisitChanged();
+});
 $("#medication-entries").addEventListener("click", (event) => {
   const removeButton = event.target.closest("[data-remove-medication]");
   if (removeButton) {
@@ -2044,6 +2192,18 @@ $("#send-medication-order").addEventListener("click", async (event) => {
 for (const selector of pharmacyRequiredFields) {
   $(selector).addEventListener(selector === "#pharmacy-state" ? "change" : "input", refreshMedicationOrderButtons);
 }
+$("#close-clinician-visit").addEventListener("click", () => {
+  if ($("#close-clinician-visit").disabled) return;
+  const unsent = [...$("#medication-entries").querySelectorAll(".medication-entry")]
+    .some((row) => readMedicationEntry(row).name && row.dataset.orderSaved !== "true");
+  if (unsent) {
+    showNotice("Click Send to save the medication orders before closing this visit.", true);
+    $("#send-medication-order").focus();
+    return;
+  }
+  $("#visit-dialog").close();
+  showNotice("Clinician visit work saved.");
+});
 $("#plan-form").addEventListener("submit", async (event) => {
   event.preventDefault();
   const form = event.currentTarget;

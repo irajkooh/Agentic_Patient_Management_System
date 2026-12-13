@@ -2,6 +2,7 @@
 from __future__ import annotations
 import json
 import re
+from datetime import date
 from typing import Any
 from .service import ServiceError, _utc_now
 
@@ -65,6 +66,12 @@ class ClinicianVisitOperations:
                    FROM medication_orders WHERE appointment_id=? AND clinician_id=? ORDER BY id DESC""",
                 (appointment_id, actor["id"]),
             ).fetchall()
+            test_results = db.execute(
+                """SELECT test_name, result, result_date, notes, created_at
+                   FROM visit_test_results WHERE appointment_id=? AND clinician_id=?
+                   ORDER BY result_date DESC, id DESC""",
+                (appointment_id, actor["id"]),
+            ).fetchall()
             self._audit(db, actor, "encounter.history_viewed", "appointment", appointment_id)
         return {
             "patient": {"id": patient_id, "first_name": appointment["first_name"],
@@ -76,10 +83,12 @@ class ClinicianVisitOperations:
             "current_rooming": dict(current_rooming) if current_rooming else None,
             "clinician_visit": dict(current_visit) if current_visit else None,
             "medication_orders": [dict(row) for row in medication_orders],
+            "test_results": [dict(row) for row in test_results],
         }
 
     def save_clinician_visit(self, actor: dict[str, Any] | None, appointment_id: int,
-                             history_reviewed: Any, diagnosis: Any, medications: Any) -> dict[str, Any]:
+                             history_reviewed: Any, diagnosis: Any, medications: Any,
+                             test_results: Any = None) -> dict[str, Any]:
         actor = self._actor(actor, "clinician")
         if history_reviewed is not True:
             raise ServiceError("Confirm that you reviewed the patient history.")
@@ -115,10 +124,40 @@ class ClinicianVisitOperations:
             for entry in medications:
                 cleaned = clean_section(entry, medication_fields)
                 if cleaned:
-                    if not all(cleaned[field] for field in medication_fields):
-                        raise ServiceError("Complete every medication field before saving the clinician visit.")
+                    required_medication_fields = [field for field in medication_fields if field != "instructions"]
+                    if not all(cleaned[field] for field in required_medication_fields):
+                        raise ServiceError("Complete all medication fields except optional instructions before saving the clinician visit.")
                     medication_records.append(cleaned)
             medication_records = medication_records or None
+        if test_results is None:
+            test_records = []
+        elif not isinstance(test_results, list) or len(test_results) > 20:
+            raise ServiceError("Add up to 20 test result entries.")
+        else:
+            test_records = []
+            for entry in test_results:
+                if not isinstance(entry, dict):
+                    raise ServiceError("Enter test results using the structured fields.")
+                cleaned = {}
+                for field, limit in (("test_name", 300), ("result", 5000),
+                                     ("result_date", 10), ("notes", 2000)):
+                    raw = entry.get(field)
+                    if raw is not None and not isinstance(raw, (str, int, float)):
+                        raise ServiceError("Test result fields must be text or numbers.")
+                    value = str(raw).strip() if raw is not None else ""
+                    if len(value) > limit:
+                        raise ServiceError("A test result field is too long.")
+                    cleaned[field] = value
+                if not any(cleaned.values()):
+                    continue
+                if not cleaned["test_name"] or not cleaned["result"]:
+                    raise ServiceError("Complete the test name and result, or leave the form blank.")
+                if cleaned["result_date"]:
+                    try:
+                        date.fromisoformat(cleaned["result_date"])
+                    except ValueError as error:
+                        raise ServiceError("Choose a valid test result date.") from error
+                test_records.append(cleaned)
         diagnosis_text = ""
         if diagnosis_record:
             diagnosis_text = diagnosis_record["name"] or ""
@@ -176,6 +215,17 @@ class ClinicianVisitOperations:
             )
             row = db.execute("SELECT * FROM clinician_visits WHERE appointment_id=?",
                              (appointment_id,)).fetchone()
+            db.execute("DELETE FROM visit_test_results WHERE appointment_id=? AND clinician_id=?",
+                       (appointment_id, actor["id"]))
+            db.executemany(
+                """INSERT INTO visit_test_results(
+                       appointment_id, patient_id, clinician_id, test_name, result,
+                       result_date, notes, created_at
+                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                [(appointment_id, appointment["patient_id"], actor["id"], entry["test_name"],
+                  entry["result"], entry["result_date"] or None, entry["notes"], now)
+                 for entry in test_records],
+            )
             self._audit(db, actor, "clinician_visit.saved", "appointment", appointment_id)
         return dict(row)
 
